@@ -2,7 +2,10 @@ node_modules/
 .wrangler/
 dist/
 .env
+.dev.vars
 *.pyc
 __pycache__/
 .venv/
 venv/
+.DS_Store
+*.log
