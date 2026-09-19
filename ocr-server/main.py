@@ -118,7 +118,7 @@ async def extract_pdf_text(
 
 MAX_RENDER_WIDTH = 1600
 RENDER_SCALE = 2
-MAX_RENDER_PAGES = 6
+MAX_RENDER_PAGES = 20
 
 
 def _fit_width(image):
@@ -132,30 +132,18 @@ def _fit_width(image):
     return resized.convert("RGB")
 
 
-def _stack_pages(images):
-    if len(images) == 1:
-        return images[0]
-
-    from PIL import Image
-
-    width = max(image.width for image in images)
-    height = sum(image.height for image in images)
-    stacked = Image.new("RGB", (width, height), (255, 255, 255))
-    top = 0
-
-    for image in images:
-        stacked.paste(image, (0, top))
-        top += image.height
-
-    return stacked
+def _png_bytes(image) -> bytes:
+    buffer = BytesIO()
+    image.save(buffer, format="PNG", optimize=True)
+    return buffer.getvalue()
 
 
 @app.post("/render-pdf")
 async def render_pdf(
     request: Request,
     x_api_key: Annotated[str | None, Header()] = None,
-) -> Response:
-    """Rasterize PDF pages to one PNG so multimodal MCP clients can read it."""
+) -> dict[str, object]:
+    """Rasterize each PDF page to its own PNG. Form I & XIV is often multi-page."""
     check_api_key(x_api_key)
     pdf_bytes = await request.body()
 
@@ -179,14 +167,13 @@ async def render_pdf(
             if page_count == 0:
                 raise HTTPException(status_code=422, detail="PDF has no pages")
 
-            pages = []
+            rendered = min(page_count, MAX_RENDER_PAGES)
+            pages: list[str] = []
 
-            for index in range(min(page_count, MAX_RENDER_PAGES)):
+            for index in range(rendered):
                 page = pdf[index]
                 bitmap = page.render(scale=RENDER_SCALE)
-                pages.append(_fit_width(bitmap.to_pil()))
-
-            image = _stack_pages(pages)
+                pages.append(base64.b64encode(_png_bytes(_fit_width(bitmap.to_pil()))).decode("ascii"))
         finally:
             pdf.close()
     except HTTPException:
@@ -194,10 +181,12 @@ async def render_pdf(
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"PDF render failed: {exc}") from exc
 
-    buffer = BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
-
-    return Response(content=buffer.getvalue(), media_type="image/png")
+    return {
+        "pageCount": page_count,
+        "rendered": rendered,
+        "truncated": page_count > rendered,
+        "pages": pages,
+    }
 
 
 @app.get("/")

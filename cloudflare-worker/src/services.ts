@@ -4,12 +4,26 @@ import type { Env } from "./env"
 import { CaptchaError, ConfigError, NetworkError, OcrError } from "./errors"
 import { fetchBytes } from "./http"
 import { DropdownCache } from "./cache/dropdown-cache"
-import { PNG_MIME, sniffImageMime } from "./media"
+import { fromBase64, PNG_MIME, sniffImageMime } from "./media"
 
 const OcrResponse = Schema.Struct({
   text: Schema.optional(Schema.String),
   error: Schema.optional(Schema.String),
 })
+
+const RenderPdfResponse = Schema.Struct({
+  pageCount: Schema.Number,
+  rendered: Schema.Number,
+  truncated: Schema.Boolean,
+  pages: Schema.Array(Schema.String),
+})
+
+export type RenderedPdf = {
+  readonly pageCount: number
+  readonly rendered: number
+  readonly truncated: boolean
+  readonly pages: ReadonlyArray<ArrayBuffer>
+}
 
 export class AppConfig extends Context.Service<
   AppConfig,
@@ -142,13 +156,60 @@ const renderPdf = Effect.fn("renderPdf")(function* (
   const copy = new Uint8Array(result.bytes.byteLength)
   copy.set(result.bytes)
 
-  if (sniffImageMime(copy) !== PNG_MIME) {
-    return yield* new OcrError({
-      message: "PDF render did not return a PNG image",
-    })
+  if (sniffImageMime(copy) === PNG_MIME) {
+    return {
+      pageCount: 1,
+      rendered: 1,
+      truncated: false,
+      pages: [copy.buffer],
+    } satisfies RenderedPdf
   }
 
-  return copy.buffer
+  const parsedJson = yield* Effect.try({
+    try: () => JSON.parse(result.text),
+    catch: () =>
+      new OcrError({
+        message: "PDF render returned neither PNG nor JSON pages",
+      }),
+  })
+
+  const decoded = yield* Schema.decodeUnknownEffect(RenderPdfResponse)(parsedJson).pipe(
+    Effect.catch(
+      () =>
+        Effect.fail(
+          new OcrError({
+            message: "PDF render JSON was missing page images",
+          })
+        )
+    )
+  )
+
+  const pages: ArrayBuffer[] = []
+
+  for (const encoded of decoded.pages) {
+    const bytes = fromBase64(encoded)
+
+    if (sniffImageMime(bytes) !== PNG_MIME) {
+      return yield* new OcrError({
+        message: "PDF render included a page that was not a PNG",
+      })
+    }
+
+    const page = new Uint8Array(bytes.byteLength)
+    page.set(bytes)
+    pages.push(page.buffer)
+  }
+
+  if (pages.length === 0) {
+    return yield* new OcrError({ message: "PDF render returned no pages" })
+  }
+
+  return {
+    pageCount: decoded.pageCount,
+    rendered: pages.length,
+    truncated: decoded.truncated || decoded.pageCount > pages.length,
+    pages,
+  } satisfies RenderedPdf
 })
 
 export class Ocr extends Context.Service<
@@ -160,7 +221,7 @@ export class Ocr extends Context.Service<
     ) => Effect.Effect<string, CaptchaError | ConfigError | NetworkError | OcrError>
     readonly renderPdf: (
       bytes: ArrayBuffer
-    ) => Effect.Effect<ArrayBuffer, ConfigError | NetworkError | OcrError>
+    ) => Effect.Effect<RenderedPdf, ConfigError | NetworkError | OcrError>
   }
 >()("Ocr") {
   static readonly layer = Layer.effect(

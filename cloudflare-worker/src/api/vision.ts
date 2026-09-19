@@ -49,7 +49,9 @@ const mapLink = (mapUrl: string): VisionContentBlock => ({
 
 const instructionText = (
   source: PropertySource,
-  hasRecordImage: boolean,
+  recordPages: number,
+  totalPages: number,
+  truncated: boolean,
   hasMapImage: boolean,
   hasMapLink: boolean,
   hasHtml: boolean,
@@ -65,10 +67,16 @@ const instructionText = (
       : "Document type: informational Record of Rights preview (not a legally signed copy).",
   ]
 
-  if (hasRecordImage) {
+  if (recordPages === 1) {
     lines.push(
       "A visual copy of the official record is attached as image content.",
       "Read the attached image for ownership, survey, subdivision, occupants, tenure, and area.",
+      "Do not decode base64 from this text."
+    )
+  } else if (recordPages > 1) {
+    lines.push(
+      `A visual copy of the official record is attached as ${recordPages} page images, in order (page 1 of ${totalPages} through page ${recordPages} of ${totalPages}).`,
+      "Read every page for ownership, survey, subdivision, occupants, tenure, mutations, and area.",
       "Do not decode base64 from this text."
     )
   } else if (hasHtml) {
@@ -84,6 +92,12 @@ const instructionText = (
   if (hasMapLink) {
     lines.push(
       "A resource_link to the full GIS PDF is included so a person can open it in a browser."
+    )
+  }
+
+  if (truncated) {
+    lines.push(
+      `The source PDF has ${totalPages} pages; only the first ${recordPages} are attached. Treat the record as incomplete.`
     )
   }
 
@@ -104,22 +118,42 @@ export const toToolResult = (
   result: {
     readonly captchaAttempts: number
     readonly document: VisualDocument | null
+    readonly documents?: ReadonlyArray<VisualDocument>
+    readonly pageCount?: number
+    readonly renderedPages?: number
+    readonly truncatedPages?: boolean
     readonly htmlPreview?: string
     readonly mapUrl?: string
     readonly mapDocument?: VisualDocument
     readonly extras?: FormFields
   }
 ): ToolCallResult => {
-  const recordImage = asImage(result.document)
+  const recordImages: VisualDocument[] = []
+  const sourceDocs = result.documents ?? (result.document ? [result.document] : [])
+
+  for (const doc of sourceDocs) {
+    const image = asImage(doc)
+
+    if (image) {
+      recordImages.push(image)
+    }
+  }
+
+  const recordImage = recordImages[0]
   const mapImage = asImage(result.mapDocument)
   const hasHtml = Boolean(result.htmlPreview)
   const hasMapLink = Boolean(result.mapUrl)
+  const recordPages = recordImages.length
+  const totalPages = result.pageCount ?? recordPages
+  const truncated = Boolean(result.truncatedPages)
 
-  const includeHtml = hasHtml && !recordImage && !mapImage
+  const includeHtml = hasHtml && recordPages === 0 && !mapImage
 
   const llmContext = instructionText(
     source,
-    Boolean(recordImage),
+    recordPages,
+    totalPages,
+    truncated,
     Boolean(mapImage),
     hasMapLink,
     hasHtml,
@@ -134,8 +168,10 @@ export const toToolResult = (
     },
   ]
 
-  if (recordImage && isImageMime(recordImage.mimeType)) {
-    content.push(imageBlock(recordImage.mimeType, recordImage.bytes))
+  for (const image of recordImages) {
+    if (isImageMime(image.mimeType)) {
+      content.push(imageBlock(image.mimeType, image.bytes))
+    }
   }
 
   if (mapImage && isImageMime(mapImage.mimeType)) {
@@ -165,6 +201,9 @@ export const toToolResult = (
     mapUrl: result.mapUrl,
     htmlPreview: includeHtml ? result.htmlPreview : undefined,
     document: documentRef,
+    pageCount: result.pageCount,
+    renderedPages: result.renderedPages ?? recordPages,
+    truncatedPages: result.truncatedPages,
   }
 
   return {

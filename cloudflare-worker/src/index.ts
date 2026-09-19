@@ -217,6 +217,8 @@ const handleRequest = Effect.fn("handleRequest")(function* (
         "Content-Type": visual.mimeType,
         "Content-Disposition": `inline; filename="${visual.filename}"`,
         "X-Captcha-Attempts": String(result.captchaAttempts),
+        "X-Record-Pages": String(result.structuredContent.renderedPages ?? 1),
+        "X-Record-Page-Count": String(result.structuredContent.pageCount ?? 1),
       },
     })
   }

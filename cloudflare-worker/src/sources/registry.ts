@@ -2,7 +2,7 @@ import { Effect, Match } from "effect"
 
 import { type AppError, ValidationError } from "../errors"
 import { type FormFields } from "../form"
-import { toPngDocument } from "../render-document"
+import { toPngDocuments } from "../render-document"
 import { fetchLandRecordPdf } from "./goa-f114"
 import { getGoaF114Options } from "./goa-f114-options"
 import { getGoaOnlineOptions } from "./goa-online-options"
@@ -129,12 +129,16 @@ export const fetchGoaF114 = Effect.fn("fetchGoaF114")(function* (input: {
     .replace(/[^a-zA-Z0-9._-]+/g, "_")
     .slice(0, 80)
 
-  const document = result.document
-    ? yield* toPngDocument(result.document, `goa-ror-${slug}`)
-    : null
+  const rendered = result.document
+    ? yield* toPngDocuments(result.document, `goa-ror-${slug}`)
+    : undefined
 
   return {
-    document,
+    document: rendered?.documents[0] ?? null,
+    documents: rendered?.documents,
+    pageCount: rendered?.pageCount,
+    renderedPages: rendered?.renderedPages,
+    truncatedPages: rendered?.truncated,
     captchaAttempts: result.captchaAttempts,
     htmlPreview: result.htmlPreview,
     extras: result.extras,

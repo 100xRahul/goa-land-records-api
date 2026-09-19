@@ -15,6 +15,10 @@ export type ToolInputSchema = {
 
 export type FetchResult = {
   readonly document: VisualDocument | null
+  readonly documents?: ReadonlyArray<VisualDocument>
+  readonly pageCount?: number
+  readonly renderedPages?: number
+  readonly truncatedPages?: boolean
   readonly captchaAttempts: number
   readonly htmlPreview?: string
   readonly mapUrl?: string
@@ -81,6 +85,9 @@ export type RecordStructuredContent = {
   readonly mapUrl?: string
   readonly htmlPreview?: string
   readonly document?: DocumentRef
+  readonly pageCount?: number
+  readonly renderedPages?: number
+  readonly truncatedPages?: boolean
 }
 
 export type PropertySource = {

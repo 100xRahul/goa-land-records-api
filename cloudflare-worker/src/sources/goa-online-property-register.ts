@@ -5,7 +5,7 @@ import { CaptchaError, SiteError } from "../errors"
 import { type FormFields } from "../form"
 import { fetchBytes } from "../http"
 import { extractVisualBytes } from "../media"
-import { toPngDocument } from "../render-document"
+import { toPngDocument, toPngDocuments } from "../render-document"
 import {
   buildMapUrl,
   extractGoaOnlineError,
@@ -211,8 +211,8 @@ export const fetchGoaOnlinePropertyRegister = Effect.fn(
     .replace(/[^a-zA-Z0-9._-]+/g, "_")
     .slice(0, 80)
 
-  const document = previewVisual
-    ? yield* toPngDocument(previewVisual, `goa-property-register-${slug}`).pipe(
+  const rendered = previewVisual
+    ? yield* toPngDocuments(previewVisual, `goa-property-register-${slug}`).pipe(
         Effect.catch(() => Effect.succeed(undefined))
       )
     : undefined
@@ -233,7 +233,11 @@ export const fetchGoaOnlinePropertyRegister = Effect.fn(
   }
 
   return {
-    document: document ?? null,
+    document: rendered?.documents[0] ?? null,
+    documents: rendered?.documents,
+    pageCount: rendered?.pageCount,
+    renderedPages: rendered?.renderedPages,
+    truncatedPages: rendered?.truncated,
     captchaAttempts,
     htmlPreview: htmlPreview || undefined,
     mapUrl,

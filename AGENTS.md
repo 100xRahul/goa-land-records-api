@@ -64,7 +64,7 @@ scripts/                            # manual Playwright; leave as plain TS
 structuredContent
 ```
 
-- Government PDFs (DSLR Form I & XIV, Goa Online preview/map) are rasterized via OCR `/render-pdf` before MCP. Do not attach `application/pdf` as an embedded `resource`; Cursor cannot display that type. Instruction text must match attached blocks (never say an image is attached unless a `type: "image"` block is present).
+- Government PDFs (DSLR Form I & XIV, Goa Online preview/map) are rasterized via OCR `/render-pdf` before MCP. Each PDF page becomes its own MCP `type: "image"` (up to 20 pages). Do not stack pages into one tall PNG and do not attach `application/pdf` as an embedded `resource`. If the PDF is longer, say so in the text. Instruction text must match attached blocks.
 
 - Government viewer URLs are session-bound; do not treat them as durable public links.
 - Captcha bytes never go to the LLM.
