@@ -1,0 +1,106 @@
+# AGENTS.md
+
+Gateway for Goa land/property records. A Cloudflare Worker scrapes two government portals and exposes the same tools over **MCP 2026-07-28 stateless** (`/mcp`) and REST. No Durable Objects; each request is self-contained.
+
+Human setup lives in `README.md`. This file is for coding agents.
+
+## Commands
+
+Run from `cloudflare-worker/` unless noted.
+
+```bash
+npm install
+npm run typecheck
+npm run lint
+npm run lint:fix
+npm run dev          # MCP at http://localhost:8787/mcp
+npm run deploy
+```
+
+From repo root (Playwright, not Effect):
+
+```bash
+npm run manual:goa-f114
+npm run manual:goa-online
+```
+
+After Worker changes: `typecheck` + `lint`. There is no automated test suite yet.
+
+## Stack
+
+- Worker: TypeScript 5.7, Effect 4 (`effect@^4.0.0-rc.116`), Wrangler 3, MCP SDK `@modelcontextprotocol/server` v2, `agents` `createMcpHandler`
+- Lint: oxlint + vendored `dmmulroy/anti-slop` (`oxlint.config.ts`)
+- OCR: separate `ocr-server/` (ddddocr). Worker calls it via `OCR_SERVER_URL`
+
+## Structure
+
+```
+cloudflare-worker/src/index.ts      # HTTP + MCP entry; do not import billing
+cloudflare-worker/src/mcp/server.ts # MCP tool registration
+cloudflare-worker/src/api/          # tools, dropdowns, vision content blocks
+cloudflare-worker/src/sources/      # government adapters; register in registry.ts
+cloudflare-worker/src/billing/      # OAuth/access draft — not mounted
+ocr-server/                         # captcha OCR
+scripts/                            # manual Playwright; leave as plain TS
+```
+
+## Architecture
+
+- New government sites: add `src/sources/<id>.ts`, register in `registry.ts`. Tools appear on MCP and REST automatically.
+- Dropdowns: `get_property_dropdown_values` cascade. Never invent codes.
+  - `goa-f114`: district → taluka → village → survey → subdiv (DSLR 8-digit codes).
+  - `goa-online-property-register`: taluka → village → survey → subdiv (values like `1:1`, not DSLR codes).
+- Goa Online: enter via `DeptServices?__DocId=REV&__ServiceId=REV31` then Proceed. Direct `propertyregister` logs out.
+- DSLR success page `rorpage.aspx` is an HTML shell. The PDF is `rorview.aspx` with the same session cookie.
+- Fetch tools return MCP visual content, not JSON-wrapped base64 for the model:
+
+```ts
+// PDF
+{ type: "resource", resource: { mimeType: "application/pdf", blob } }
+// raster
+{ type: "image", mimeType, data }
+// metadata only
+structuredContent
+```
+
+- Government viewer URLs are session-bound; do not treat them as durable public links.
+- Captcha bytes never go to the LLM.
+
+## Conventions
+
+Worker `src/` uses Effect: `Effect.fn`, `Schema.TaggedError` (`src/errors.ts`), `Context.Service` / `Layer`. Copy existing files, not new async/await towers.
+
+```ts
+// good
+export const fetchCaptcha = Effect.fn("goaF114FetchCaptcha")(function* (cookie: string) {
+  return yield* siteGet(cookie, CAPTCHA_URL)
+})
+```
+
+Do not convert `scripts/` to Effect.
+
+## Git
+
+- Commit only when asked. Do not push unless asked.
+- Do not commit `.env`, `.dev.vars`, keys, or `output/`.
+- Secrets: `wrangler secret put OCR_SERVER_URL|OCR_API_KEY|API_KEY`.
+
+## Boundaries
+
+Always:
+
+- Keep billing out of `/mcp` until explicitly asked to wire it.
+- Prefer attaching the RoR as MCP image/PDF content.
+
+Ask first:
+
+- Adding a payment provider.
+- Hosting fetched PDFs (R2, etc.) for clickable URLs.
+- Mounting `src/billing/` or `workers-oauth-provider`.
+
+Never:
+
+- Wire Stripe or another payment gateway without being asked.
+- Commit secrets.
+- Edit `node_modules/` or `cloudflare-worker/tools/oxlint/anti-slop/` except for lint config.
+- Guess dropdown codes or skip the REV31 entry path.
