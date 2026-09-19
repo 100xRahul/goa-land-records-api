@@ -48,6 +48,7 @@ scripts/                            # manual Playwright; leave as plain TS
 
 - New government sites: add `src/sources/<id>.ts`, register in `registry.ts`. Tools appear on MCP and REST automatically.
 - Dropdowns: `get_property_geography` for district/taluka/village (KV-cached, sliced). Default is districts+talukas only; pass `taluka` (name or code) to list villages. Fetch tools accept names or codes. `get_property_dropdown_values` only for survey/subdiv when those are unknown. Never invent codes.
+- Place names: exact official code or exact normalized label first (trim, lowercase, accents/punctuation stripped). Then a unique prefix of length ≥ 4. Then Damerau–Levenshtein on labels only (1 edit if the name is 4–9 characters, 2 if longer). Official codes are never fuzzy. If two places are equally close, fail and ask for the official code. No regex matching, no Fuse.js, no guessed aliases.
   - `goa-f114`: district → taluka → village → survey → subdiv (DSLR 8-digit codes).
   - `goa-online-property-register`: taluka → village → survey → subdiv (values like `1:1`, not DSLR codes).
 - Goa Online: enter via `DeptServices?__DocId=REV&__ServiceId=REV31` then Proceed. Direct `propertyregister` logs out.

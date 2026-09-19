@@ -4,7 +4,12 @@ import { getPropertyDropdownValues } from "../api/options"
 import { SourceId } from "../api/schemas"
 import { DropdownCache, geographyCacheKey } from "../cache/dropdown-cache"
 import { type AppError, NotFoundError, ValidationError } from "../errors"
-import { hasPlaceText, isSamePlace, pickPlace } from "./place-name"
+import {
+  hasPlaceText,
+  isPossiblePlace,
+  pickPlace,
+  placeMatchScore,
+} from "./place-name"
 import { getSource } from "./registry"
 
 const GeographyVillage = Schema.Struct({
@@ -283,6 +288,7 @@ const sliceF114Village = Effect.fn("sliceF114Village")(function* (
   villageInput: string
 ) {
   const districts = tree.districts ?? []
+  let bestScore: number | undefined
 
   const hits: Array<{
     district: GeographyDistrictView
@@ -291,17 +297,30 @@ const sliceF114Village = Effect.fn("sliceF114Village")(function* (
   }> = []
 
   for (const district of districts) {
-    if (hasPlaceText(districtInput) && !isSamePlace(districtInput, district)) {
+    if (hasPlaceText(districtInput) && !isPossiblePlace(districtInput, district)) {
       continue
     }
 
     for (const taluka of district.talukas) {
-      if (hasPlaceText(talukaInput) && !isSamePlace(talukaInput, taluka)) {
+      if (hasPlaceText(talukaInput) && !isPossiblePlace(talukaInput, taluka)) {
         continue
       }
 
       for (const village of villagesOf(taluka)) {
-        if (isSamePlace(villageInput, village)) {
+        const score = placeMatchScore(villageInput, village)
+
+        if (score === undefined) {
+          continue
+        }
+
+        if (bestScore === undefined || score < bestScore) {
+          bestScore = score
+          hits.length = 0
+          hits.push({ district, taluka, village })
+          continue
+        }
+
+        if (score === bestScore) {
           hits.push({ district, taluka, village })
         }
       }
@@ -355,6 +374,7 @@ const sliceF114Taluka = Effect.fn("sliceF114Taluka")(function* (
   talukaInput: string
 ) {
   const districts = tree.districts ?? []
+  let bestScore: number | undefined
 
   const hits: Array<{
     district: GeographyDistrictView
@@ -362,12 +382,25 @@ const sliceF114Taluka = Effect.fn("sliceF114Taluka")(function* (
   }> = []
 
   for (const district of districts) {
-    if (hasPlaceText(districtInput) && !isSamePlace(districtInput, district)) {
+    if (hasPlaceText(districtInput) && !isPossiblePlace(districtInput, district)) {
       continue
     }
 
     for (const taluka of district.talukas) {
-      if (isSamePlace(talukaInput, taluka)) {
+      const score = placeMatchScore(talukaInput, taluka)
+
+      if (score === undefined) {
+        continue
+      }
+
+      if (bestScore === undefined || score < bestScore) {
+        bestScore = score
+        hits.length = 0
+        hits.push({ district, taluka })
+        continue
+      }
+
+      if (score === bestScore) {
         hits.push({ district, taluka })
       }
     }
@@ -488,6 +521,7 @@ const sliceOnlineVillage = Effect.fn("sliceOnlineVillage")(function* (
   villageInput: string
 ) {
   const talukas = tree.talukas ?? []
+  let bestScore: number | undefined
 
   const hits: Array<{
     taluka: GeographyTalukaView
@@ -495,12 +529,25 @@ const sliceOnlineVillage = Effect.fn("sliceOnlineVillage")(function* (
   }> = []
 
   for (const taluka of talukas) {
-    if (hasPlaceText(talukaInput) && !isSamePlace(talukaInput, taluka)) {
+    if (hasPlaceText(talukaInput) && !isPossiblePlace(talukaInput, taluka)) {
       continue
     }
 
     for (const village of villagesOf(taluka)) {
-      if (isSamePlace(villageInput, village)) {
+      const score = placeMatchScore(villageInput, village)
+
+      if (score === undefined) {
+        continue
+      }
+
+      if (bestScore === undefined || score < bestScore) {
+        bestScore = score
+        hits.length = 0
+        hits.push({ taluka, village })
+        continue
+      }
+
+      if (score === bestScore) {
         hits.push({ taluka, village })
       }
     }

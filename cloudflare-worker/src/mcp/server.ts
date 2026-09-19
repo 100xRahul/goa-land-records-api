@@ -77,7 +77,7 @@ export function createPropertyMcpServer(env: Env): McpServer {
     "get_property_geography",
     {
       description:
-        "Look up official place names and codes (cached). With no taluka, returns districts and talukas only. " +
+        "Look up official place names and codes (cached). Close unique spellings are accepted; pass the official code if more than one place is equally close. With no taluka, returns districts and talukas only. " +
         "Pass taluka (name or code, e.g. Ponda) to list that taluka's villages. " +
         "Pass village to pin one place. Fetch tools accept these names directly.",
       inputSchema: z.object({
