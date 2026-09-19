@@ -1,53 +1,91 @@
-import { getGoaF114Options } from "../sources/goa-f114-options";
-import { getGoaOnlineOptions } from "../sources/goa-online-options";
-import type { FieldName, OptionsResult } from "../sources/options-types";
-import { getSource } from "../sources/registry";
+import { Effect, Match, Schema } from "effect"
 
-const VALID_FIELDS: Record<string, FieldName[]> = {
-  "goa-f114": ["district", "taluka", "village", "survey", "subdiv"],
-  "goa-online-property-register": ["taluka", "village", "survey", "subdiv"],
-};
+import { type AppError, NotFoundError, ValidationError } from "../errors"
+import { type FormFields } from "../form"
+import type { FieldName, OptionsResult } from "../sources/options-types"
+import { dropdownValuesForSource, getSource } from "../sources/registry"
+import { SourceId } from "./schemas"
 
-export function getDropdownFields(sourceId: string): FieldName[] {
-  return VALID_FIELDS[sourceId] ?? [];
-}
+const F114_FIELDS: ReadonlyArray<FieldName> = [
+  "district",
+  "taluka",
+  "village",
+  "survey",
+  "subdiv",
+]
 
-export async function getPropertyDropdownValues(
-  sourceId: string,
-  field: string,
-  parent: Record<string, string> = {}
-): Promise<OptionsResult> {
-  const source = getSource(sourceId);
-  if (!source) {
-    throw new Error(`Unknown source: ${sourceId}`);
+const ONLINE_FIELDS: ReadonlyArray<FieldName> = [
+  "taluka",
+  "village",
+  "survey",
+  "subdiv",
+]
+
+const FieldNameSchema = Schema.Literals([
+  "district",
+  "taluka",
+  "village",
+  "survey",
+  "subdiv",
+])
+
+export const getDropdownFields = (sourceId: string): ReadonlyArray<FieldName> =>
+  Match.value(sourceId).pipe(
+    Match.when("goa-f114", () => F114_FIELDS),
+    Match.when("goa-online-property-register", () => ONLINE_FIELDS),
+    Match.orElse(() => [])
+  )
+
+const allowedFieldsFor = (sourceId: string): ReadonlyArray<FieldName> =>
+  getDropdownFields(sourceId)
+
+export const getPropertyDropdownValues = Effect.fn("getPropertyDropdownValues")(
+  function* (
+    sourceId: string,
+    field: string,
+    parent: FormFields
+  ): Effect.fn.Return<OptionsResult, AppError> {
+    const source = getSource(sourceId)
+
+    if (!source) {
+      return yield* new NotFoundError({ message: `Unknown source: ${sourceId}` })
+    }
+
+    const decodedField = yield* Schema.decodeUnknownEffect(FieldNameSchema)(field).pipe(
+      Effect.catch(
+        () =>
+          new ValidationError({
+            message: `Invalid field "${field}" for ${sourceId}. Allowed: ${allowedFieldsFor(sourceId).join(", ") || "none"}`,
+          })
+      )
+    )
+
+    const allowed = allowedFieldsFor(sourceId)
+
+    if (!allowed.includes(decodedField)) {
+      return yield* new ValidationError({
+        message: `Invalid field "${field}" for ${sourceId}. Allowed: ${allowed.join(", ") || "none"}`,
+      })
+    }
+
+    yield* Schema.decodeUnknownEffect(SourceId)(sourceId).pipe(
+      Effect.catch(
+        () =>
+          new NotFoundError({
+            message: `Unknown source: ${sourceId}`,
+          })
+      )
+    )
+
+    return yield* dropdownValuesForSource(sourceId, decodedField, parent)
   }
+)
 
-  const allowed = VALID_FIELDS[sourceId];
-  if (!allowed?.includes(field as FieldName)) {
-    throw new Error(
-      `Invalid field "${field}" for ${sourceId}. Allowed: ${allowed?.join(", ") ?? "none"}`
-    );
-  }
-
-  if (sourceId === "goa-f114") {
-    return getGoaF114Options(field as FieldName, parent);
-  }
-
-  if (sourceId === "goa-online-property-register") {
-    return getGoaOnlineOptions(field as FieldName, parent);
-  }
-
-  throw new Error(`No dropdown handler for source: ${sourceId}`);
-}
-
-/** Compact shape for LLM — only dropdown values, minimal tokens. */
-export function compactDropdownResponse(result: OptionsResult) {
-  return {
-    source: result.source,
-    field: result.field,
-    next: result.nextField,
-    parent: result.parent,
-    values: result.options.map((o) => ({ v: o.value, l: o.label })),
-    hint: result.hint,
-  };
-}
+export const compactDropdownResponse = (result: OptionsResult) => ({
+  source: result.source,
+  field: result.field,
+  next: result.nextField,
+  parent: result.parent,
+  values: result.options.map((option) => ({ v: option.value, l: option.label })),
+  hint: result.hint,
+})

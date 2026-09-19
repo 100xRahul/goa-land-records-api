@@ -1,41 +1,212 @@
-import type { OcrConfig, FetchResult } from "./types";
+import { Effect, Predicate, Ref } from "effect"
 
-/** Must enter via REV31 Proceed — direct URL redirects to logout. */
-export const GOA_ONLINE_FORM_URL =
-  "https://goaonline.gov.in/Appln/Uil/propertyregister?_Key=&_Mode=&_cscKey=&__cscKey=";
+import { buildPostBody } from "../aspnet"
+import { CaptchaError, SiteError } from "../errors"
+import { type FormFields } from "../form"
+import { filenameForStem } from "../media"
+import {
+  buildMapUrl,
+  extractGoaOnlineError,
+  extractHiddenInputValue,
+  extractPanelInnerHtml,
+  searchSucceeded,
+  stripHtmlToText,
+} from "./goa-online-parse"
+import {
+  cascadeGoaOnlineDropdowns,
+  dropdownValues,
+  fetchGoaOnlineCaptcha,
+  fetchGoaOnlinePreviewPdf,
+  GOA_ONLINE_FIELDS,
+  GOA_ONLINE_FORM_URL,
+  goaOnlinePost,
+  type GoaOnlineFieldName,
+  type GoaOnlineSessionState,
+  solveGoaOnlineCaptcha,
+} from "./goa-online-session"
+import type { FetchResult } from "./types"
 
-export const GOA_ONLINE_PROPERTY_REGISTER_URL = GOA_ONLINE_FORM_URL;
+export { GOA_ONLINE_FORM_URL, GOA_ONLINE_REV31_URL } from "./goa-online-session"
 
-export const GOA_ONLINE_REV31_URL =
-  "https://goaonline.gov.in/Appln/UIL/DeptServices?__DocId=REV&__ServiceId=REV31";
+export const GOA_ONLINE_PROPERTY_REGISTER_URL = GOA_ONLINE_FORM_URL
 
-export interface GoaOnlinePropertyRegisterInput {
-  taluka: string;
-  village: string;
-  survey: string;
-  subdiv: string;
-  registrationNo?: string;
-  wardNo?: string;
-  houseNo?: string;
+export type GoaOnlinePropertyRegisterInput = {
+  taluka: string
+  village: string
+  survey: string
+  subdiv: string
+  registrationNo?: string
+  wardNo?: string
+  houseNo?: string
 }
 
-/**
- * Goa Online Property Register (REV31).
- *
- * Expected flow when the site is healthy:
- * 1. Open propertyregister URL (or DeptServices → "Proceed to View")
- * 2. Select taluka, village, survey, subdivision (names, not DSLR codes)
- * 3. OCR captcha from /Appln/Capcha?id=...
- * 4. Search → preview PDF / register data
- *
- * As of Sep 2026 the site often redirects to logoutPg — enable in registry when stable.
- */
-export async function fetchGoaOnlinePropertyRegister(
-  _input: GoaOnlinePropertyRegisterInput,
-  _ocr: OcrConfig
-): Promise<FetchResult> {
-  throw new Error(
-    "Goa Online Property Register is temporarily unavailable (site redirects to logout / times out). " +
-      "Source is scaffolded at goa-online-property-register.ts — enable once goaonline.gov.in is stable."
-  );
+const captchaFailed = (message: string): boolean => {
+  const lower = message.toLowerCase()
+
+  return lower.includes("captcha") || lower.includes("code")
 }
+
+const dropdownInputOf = (
+  input: GoaOnlinePropertyRegisterInput
+): Record<GoaOnlineFieldName, string> => ({
+  taluka: input.taluka,
+  village: input.village,
+  survey: input.survey,
+  subdiv: input.subdiv,
+})
+
+const submitValuesOf = (
+  input: GoaOnlinePropertyRegisterInput,
+  captchaText: string
+): FormFields => {
+  const submitValues: FormFields = {
+    ...dropdownValues(dropdownInputOf(input)),
+    [GOA_ONLINE_FIELDS.captcha]: captchaText,
+  }
+
+  if (input.registrationNo) {
+    submitValues[GOA_ONLINE_FIELDS.regNo] = input.registrationNo
+  }
+
+  if (input.wardNo) {
+    submitValues[GOA_ONLINE_FIELDS.wardNo] = input.wardNo
+  }
+
+  if (input.houseNo) {
+    submitValues[GOA_ONLINE_FIELDS.houseNo] = input.houseNo
+  }
+
+  return submitValues
+}
+
+const searchGoaOnlinePropertyRegister = Effect.fn(
+  "searchGoaOnlinePropertyRegister"
+)(function* (
+  input: GoaOnlinePropertyRegisterInput,
+  stateRef: Ref.Ref<GoaOnlineSessionState>,
+  attemptRef: Ref.Ref<number>
+) {
+  yield* Ref.update(attemptRef, (n) => n + 1)
+
+  const state = yield* Ref.get(stateRef)
+  const captcha = yield* fetchGoaOnlineCaptcha(state.cookie, state.html)
+
+  yield* Ref.update(stateRef, (current) => ({
+    ...current,
+    cookie: captcha.cookie,
+  }))
+
+  const captchaText = yield* solveGoaOnlineCaptcha(
+    captcha.bytes,
+    captcha.contentType
+  )
+
+  const submitBody = buildPostBody(
+    state.form,
+    submitValuesOf(input, captchaText),
+    "",
+    {
+      name: GOA_ONLINE_FIELDS.searchBtn,
+      value: "Search",
+    }
+  )
+
+  const submitted = yield* goaOnlinePost(
+    captcha.cookie,
+    state.formUrl,
+    submitBody,
+    state.formUrl
+  )
+
+  yield* Ref.set(stateRef, submitted)
+
+  if (searchSucceeded(submitted.html, submitted.form)) {
+    return submitted
+  }
+
+  const error = extractGoaOnlineError(submitted.html)
+  const attempts = yield* Ref.get(attemptRef)
+
+  if (captchaFailed(error)) {
+    return yield* new CaptchaError({
+      message: `Captcha failed after ${attempts} attempts: ${error}`,
+    })
+  }
+
+  if (error) {
+    return yield* new SiteError({ message: error })
+  }
+
+  return yield* new CaptchaError({
+    message:
+      "Search did not return property register data. The parcel may not be digitised or Goa Online may be unstable.",
+  })
+})
+
+export const fetchGoaOnlinePropertyRegister = Effect.fn(
+  "fetchGoaOnlinePropertyRegister"
+)(function* (input: GoaOnlinePropertyRegisterInput) {
+  const stateRef = yield* Ref.make(
+    yield* cascadeGoaOnlineDropdowns(dropdownInputOf(input))
+  )
+
+  const attemptRef = yield* Ref.make(0)
+
+  const state = yield* Effect.retry(
+    searchGoaOnlinePropertyRegister(input, stateRef, attemptRef),
+    { times: 2, while: Predicate.isTagged("CaptchaError") }
+  )
+
+  const captchaAttempts = yield* Ref.get(attemptRef)
+
+  const encRequestId =
+    state.form[GOA_ONLINE_FIELDS.encRequestId] ||
+    extractHiddenInputValue(state.html, "Main_hdnEncRequestId")
+
+  const villRorId =
+    state.form[GOA_ONLINE_FIELDS.villRorId] ||
+    extractHiddenInputValue(state.html, "Main_hdnVillRorId")
+
+  const surveyNo =
+    state.form[GOA_ONLINE_FIELDS.hdnSurvey] ||
+    extractHiddenInputValue(state.html, "Main_hdnSurveyNo")
+
+  const subdivNo =
+    state.form[GOA_ONLINE_FIELDS.hdnSubdiv] ||
+    extractHiddenInputValue(state.html, "Main_hdnSubDivNo")
+
+  const panelHtml = extractPanelInnerHtml(state.html, "Main_pnlAllPanels")
+  const htmlPreview = stripHtmlToText(panelHtml)
+
+  const preview = encRequestId
+    ? yield* fetchGoaOnlinePreviewPdf(state.cookie, encRequestId).pipe(
+        Effect.map((fetched) => fetched.document),
+        Effect.catch(() => Effect.succeed(undefined))
+      )
+    : undefined
+
+  const slug = `${input.taluka}-${input.village}-${input.survey}-${input.subdiv}`
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .slice(0, 80)
+
+  const mapUrl = buildMapUrl(villRorId, surveyNo, subdivNo)
+
+  return {
+    document: preview
+      ? {
+          bytes: preview.bytes,
+          mimeType: preview.mimeType,
+          filename: filenameForStem(`goa-property-register-${slug}`, preview.mimeType),
+        }
+      : null,
+    captchaAttempts,
+    htmlPreview: htmlPreview || undefined,
+    mapUrl,
+    extras: {
+      encRequestId,
+      villRorId,
+      surveyNo,
+      subdivNo,
+    },
+  } satisfies FetchResult
+})

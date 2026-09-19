@@ -1,50 +1,24 @@
+import { Effect, Match, Schema } from "effect"
+
+import { NotFoundError, ValidationError } from "../errors"
+import { type FormFields } from "../form"
 import {
-  compactDropdownResponse,
-  getPropertyDropdownValues,
-} from "./options";
-import {
+  fetchGoaF114,
+  fetchGoaOnline,
   getSource,
   getSourceByToolName,
   listEnabledSources,
   listSources,
-} from "../sources/registry";
-import type { OcrConfig, ToolCallResult } from "../sources/types";
-
-function toBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
-function validateInput(
-  schema: Record<string, unknown>,
-  input: Record<string, unknown>
-): Record<string, string> | string {
-  const required = (schema.required as string[] | undefined) ?? [];
-  const properties =
-    (schema.properties as Record<string, { type?: string }> | undefined) ?? {};
-
-  const normalized: Record<string, string> = {};
-
-  for (const key of required) {
-    const value = input[key];
-    if (value === undefined || value === null || String(value).trim() === "") {
-      return `Missing required field: ${key}`;
-    }
-    normalized[key] = String(value).trim();
-  }
-
-  for (const [key, value] of Object.entries(input)) {
-    if (!(key in properties)) continue;
-    if (value === undefined || value === null) continue;
-    normalized[key] = String(value).trim();
-  }
-
-  return normalized;
-}
+} from "../sources/registry"
+import type { PropertySource, ToolCallResult } from "../sources/types"
+import { compactDropdownResponse, getPropertyDropdownValues } from "./options"
+import {
+  DropdownRequest,
+  GoaOnlineInput,
+  LandRecordInput,
+  parentFields,
+} from "./schemas"
+import { toToolResult } from "./vision"
 
 const DROPDOWN_TOOL = {
   type: "function" as const,
@@ -70,53 +44,62 @@ const DROPDOWN_TOOL = {
         parent: {
           type: "object",
           additionalProperties: { type: "string" },
-          description: "Prior selections, e.g. { district: \"01\", taluka: \"30010002\" }",
+          description:
+            'Prior selections, e.g. { district: "01", taluka: "30010002" }',
         },
       },
     },
   },
-};
+}
 
-export function getToolDefinitions() {
+export const getToolDefinitions = () => {
   const fetchTools = listEnabledSources().map((source) => ({
     type: "function" as const,
     function: {
       name: source.toolName,
-      description: `${source.description} Source: ${source.website}`,
+      description: `${source.description} Source: ${source.website}. Returns MCP image/PDF content for multimodal reading.`,
       parameters: source.inputSchema,
     },
-  }));
+  }))
 
-  return [DROPDOWN_TOOL, ...fetchTools];
+  return [DROPDOWN_TOOL, ...fetchTools]
 }
 
-export async function callDropdownTool(
-  args: Record<string, unknown>
-): Promise<ReturnType<typeof compactDropdownResponse>> {
-  const source = String(args.source ?? "");
-  const field = String(args.field ?? "");
-  const parent =
-    args.parent && typeof args.parent === "object"
-      ? Object.fromEntries(
-          Object.entries(args.parent).map(([k, v]) => [k, String(v)])
-        )
-      : {};
+const decodeArgs = <A>(
+  schema: Schema.Codec<A>,
+  args: typeof Schema.Json.Type | undefined,
+  label: string
+): Effect.Effect<A, ValidationError> =>
+  Schema.decodeUnknownEffect(schema)(args ?? {}).pipe(
+    Effect.mapError(
+      (error) =>
+        new ValidationError({
+          message: `${label}: ${error.message}`,
+        })
+    )
+  )
 
-  if (!source || !field) {
-    throw new Error("Missing required fields: source, field");
-  }
+export const callDropdownTool = Effect.fn("callDropdownTool")(function* (
+  args: typeof Schema.Json.Type | undefined
+) {
+  const decoded = yield* decodeArgs(DropdownRequest, args, "dropdown arguments")
 
-  const result = await getPropertyDropdownValues(source, field, parent);
-  return compactDropdownResponse(result);
-}
+  const result = yield* getPropertyDropdownValues(
+    decoded.source,
+    decoded.field,
+    parentFields(decoded.parent)
+  )
 
-export function getOpenApiSpec(baseUrl: string) {
+  return compactDropdownResponse(result)
+})
+
+export const getOpenApiSpec = (baseUrl: string) => {
   const tools = listSources().map((source) => ({
     name: source.toolName,
     sourceId: source.id,
     description: source.description,
     parameters: source.inputSchema,
-  }));
+  }))
 
   return {
     openapi: "3.1.0",
@@ -145,7 +128,7 @@ export function getOpenApiSpec(baseUrl: string) {
                   type: "object",
                   required: ["name", "arguments"],
                   properties: {
-                    name: { type: "string", enum: tools.map((t) => t.name) },
+                    name: { type: "string", enum: tools.map((tool) => tool.name) },
                     arguments: { type: "object", additionalProperties: true },
                   },
                 },
@@ -157,59 +140,117 @@ export function getOpenApiSpec(baseUrl: string) {
       },
     },
     "x-tools": tools,
-  };
+  }
 }
 
-export async function callTool(
-  toolName: string,
-  args: Record<string, unknown>,
-  ocr: OcrConfig
-): Promise<ToolCallResult> {
-  const source = getSourceByToolName(toolName);
+const metadataOf = (fields: FormFields): FormFields => fields
+
+const requireEnabled = (
+  source: PropertySource | undefined,
+  missing: string
+): Effect.Effect<PropertySource, NotFoundError> => {
   if (!source) {
-    throw new Error(`Unknown tool: ${toolName}`);
+    return Effect.fail(new NotFoundError({ message: missing }))
   }
+
   if (!source.enabled) {
-    throw new Error(
-      source.statusNote ||
-        `Source ${source.id} is disabled until the upstream site is available.`
-    );
+    return Effect.fail(
+      new NotFoundError({
+        message:
+          source.statusNote ||
+          `Source ${source.id} is disabled until the upstream site is available.`,
+      })
+    )
   }
 
-  const validated = validateInput(source.inputSchema, args);
-  if (typeof validated === "string") {
-    throw new Error(validated);
-  }
-
-  const result = await source.fetch(validated, ocr);
-
-  return {
-    success: true,
-    source: source.id,
-    tool: source.toolName,
-    fetchedAt: new Date().toISOString(),
-    captchaAttempts: result.captchaAttempts,
-    pdfBase64: toBase64(result.pdf),
-    metadata: validated,
-    llmContext: [
-      `Source: ${source.name}`,
-      `Region: ${source.region}`,
-      `Official page: ${source.website}`,
-      "Document type: informational Record of Rights preview (not a legally signed copy).",
-      "Use the PDF content to summarize ownership, survey number, subdivision, occupants, tenure, and area.",
-      "Flag if data looks incomplete or if the user should obtain a certified copy via Goa Online.",
-    ].join("\n"),
-  };
+  return Effect.succeed(source)
 }
 
-export async function callSource(
+export const callTool = Effect.fn("callTool")(function* (
+  toolName: string,
+  args: typeof Schema.Json.Type | undefined
+) {
+  if (toolName === "get_property_dropdown_values") {
+    const dropdown = yield* callDropdownTool(args)
+
+    const fetchedAt = new Date().toISOString()
+    const text = JSON.stringify(dropdown, null, 2)
+
+    return {
+      success: true,
+      source: dropdown.source,
+      tool: toolName,
+      fetchedAt,
+      captchaAttempts: 0,
+      content: [{ type: "text" as const, text }],
+      structuredContent: {
+        success: true as const,
+        source: dropdown.source,
+        tool: toolName,
+        fetchedAt,
+        captchaAttempts: 0,
+        metadata: {},
+      },
+      metadata: {},
+      llmContext: dropdown.hint,
+    } satisfies ToolCallResult
+  }
+
+  const source = yield* requireEnabled(
+    getSourceByToolName(toolName),
+    `Unknown tool: ${toolName}`
+  )
+
+  return yield* Match.value(toolName).pipe(
+    Match.when("fetch_goa_land_record", () =>
+      Effect.gen(function* () {
+        const input = yield* decodeArgs(LandRecordInput, args, "land record arguments")
+        const result = yield* fetchGoaF114(input)
+
+        return toToolResult(source, metadataOf(input), result)
+      })
+    ),
+    Match.when("fetch_goa_online_property_register", () =>
+      Effect.gen(function* () {
+        const input = yield* decodeArgs(GoaOnlineInput, args, "property register arguments")
+        const result = yield* fetchGoaOnline(input)
+
+        const metadata: FormFields = {
+          taluka: input.taluka,
+          village: input.village,
+          survey: input.survey,
+          subdiv: input.subdiv,
+        }
+
+        if (input.registrationNo) {
+          metadata.registrationNo = input.registrationNo
+        }
+
+        if (input.wardNo) {
+          metadata.wardNo = input.wardNo
+        }
+
+        if (input.houseNo) {
+          metadata.houseNo = input.houseNo
+        }
+
+        return toToolResult(source, metadata, result)
+      })
+    ),
+    Match.orElse(() =>
+      Effect.fail(new NotFoundError({ message: `Unknown tool: ${toolName}` }))
+    )
+  )
+})
+
+export const callSource = Effect.fn("callSource")(function* (
   sourceId: string,
-  args: Record<string, unknown>,
-  ocr: OcrConfig
-): Promise<ToolCallResult> {
-  const source = getSource(sourceId);
-  if (!source) {
-    throw new Error(`Unknown source: ${sourceId}`);
-  }
-  return callTool(source.toolName, args, ocr);
-}
+  args: typeof Schema.Json.Type | undefined
+) {
+  const source = yield* requireEnabled(
+    getSource(sourceId),
+    `Unknown source: ${sourceId}`
+  )
+
+  return yield* callTool(source.toolName, args)
+})

@@ -2,19 +2,25 @@
   "name": "goa-land-records-worker",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --config oxlint.config.ts src",
+    "lint:fix": "oxlint --config oxlint.config.ts src --fix"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250214.0",
+    "@oxlint/plugins": "^1.81.0",
+    "oxlint": "^1.81.0",
     "typescript": "^5.7.3",
     "wrangler": "^3.109.2"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.0.0",
     "agents": "^0.23.0",
+    "effect": "^4.0.0-rc.116",
     "zod": "^4.6.2"
   }
 }

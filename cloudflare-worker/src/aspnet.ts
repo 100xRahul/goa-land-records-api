@@ -1,25 +1,36 @@
+import { type FormFields } from "./form"
+
 const INPUT_RE = /<input\b([^>]*)\/?>/gi;
+
 const SELECT_RE = /<select\b([^>]*)>([\s\S]*?)<\/select>/gi;
+
 const OPTION_SELECTED_RE =
   /<option\b[^>]*\bselected\b[^>]*\bvalue="([^"]*)"[^>]*>/i;
+
 const OPTION_FIRST_RE = /<option\b[^>]*\bvalue="([^"]*)"[^>]*>/i;
+
 const NAME_RE = /\bname="([^"]+)"/i;
+
 const VALUE_RE = /\bvalue="([^"]*)"/i;
+
 const TYPE_RE = /\btype="([^"]+)"/i;
 
 function attr(tag: string, re: RegExp): string {
   const m = tag.match(re);
+
   return m ? m[1] : "";
 }
 
-export function parseAspNetForm(html: string): Record<string, string> {
-  const data: Record<string, string> = {};
+export function parseAspNetForm(html: string) {
+  const data: FormFields = {}
 
   let match: RegExpExecArray | null;
   INPUT_RE.lastIndex = 0;
+
   while ((match = INPUT_RE.exec(html)) !== null) {
     const tag = match[1];
     const name = attr(tag, NAME_RE);
+
     if (!name) continue;
 
     const type = attr(tag, TYPE_RE).toLowerCase();
@@ -44,8 +55,10 @@ export function parseAspNetForm(html: string): Record<string, string> {
   }
 
   SELECT_RE.lastIndex = 0;
+
   while ((match = SELECT_RE.exec(html)) !== null) {
     const name = attr(match[1], NAME_RE);
+
     if (!name) continue;
 
     const inner = match[2];
@@ -62,12 +75,14 @@ export function mergeSetCookie(existing: string, setCookie: string | null): stri
 
   for (const part of existing.split(";").map((s) => s.trim()).filter(Boolean)) {
     const [k, ...rest] = part.split("=");
+
     if (k) jar.set(k, rest.join("="));
   }
 
   if (setCookie) {
     const first = setCookie.split(";")[0];
     const [k, ...rest] = first.split("=");
+
     if (k) jar.set(k.trim(), rest.join("="));
   }
 
@@ -76,9 +91,46 @@ export function mergeSetCookie(existing: string, setCookie: string | null): stri
     .join("; ");
 }
 
+const GOA_ONLINE_SELECT_FIELDS = new Set([
+  "ctl00$Main$drpTaluka",
+  "ctl00$Main$drpVillage",
+  "ctl00$Main$drpSurveyNo",
+  "ctl00$Main$drpSubdivNo",
+]);
+
+export function buildAsyncPostBody(
+  form: FormFields,
+  updates: FormFields,
+  eventTarget: string,
+  updatePanel = "ctl00$Main$upddrp"
+): string {
+  const body = new URLSearchParams();
+  const updateKeys = new Set(Object.keys(updates));
+
+  for (const [key, value] of Object.entries(form)) {
+    if (key === "__EVENTTARGET" || key === "__EVENTARGUMENT") continue;
+
+    if (key.startsWith("ctl00$ContentPlaceHolder1$btn")) continue;
+
+    if (GOA_ONLINE_SELECT_FIELDS.has(key) && !updateKeys.has(key)) continue;
+    body.set(key, value);
+  }
+
+  for (const [key, value] of Object.entries(updates)) {
+    body.set(key, value);
+  }
+
+  body.set("ctl00$ToolkitScriptManager", `${updatePanel}|${eventTarget}`);
+  body.set("__EVENTTARGET", eventTarget);
+  body.set("__EVENTARGUMENT", "");
+  body.set("__ASYNCPOST", "true");
+
+  return body.toString();
+}
+
 export function buildPostBody(
-  form: Record<string, string>,
-  updates: Record<string, string>,
+  form: FormFields,
+  updates: FormFields,
   eventTarget = "",
   submitButton?: { name: string; value: string }
 ): string {
@@ -86,6 +138,7 @@ export function buildPostBody(
 
   for (const [key, value] of Object.entries(form)) {
     if (key === "__EVENTTARGET" || key === "__EVENTARGUMENT") continue;
+
     if (key.startsWith("ctl00$ContentPlaceHolder1$btn")) continue;
     body.set(key, value);
   }
@@ -108,6 +161,7 @@ export function extractErrorMessage(html: string): string {
   const match = html.match(
     /id="ContentPlaceHolder1_lblmessage"[^>]*>([^<]*)</i
   );
+
   return match?.[1]?.trim() ?? "";
 }
 
@@ -129,6 +183,7 @@ export function parseSelectOptions(
       "i"
     )
   );
+
   if (!selectMatch) return [];
 
   const inner = selectMatch[1];
@@ -139,10 +194,13 @@ export function parseSelectOptions(
   while ((match = OPTION_RE.exec(inner)) !== null) {
     const value = match[2].trim();
     const label = match[3].replace(/\s+/g, " ").trim();
+
     if (!value || value === "0" || value === "NA" || value === "--- Select ---") {
       if (/select/i.test(label)) continue;
     }
+
     if (!value || value === "0" || value === "NA") continue;
+
     if (/^--+\s*select/i.test(label)) continue;
     options.push({ value, label });
   }

@@ -1,33 +1,46 @@
-import { McpServer } from "@modelcontextprotocol/server";
-import { z } from "zod";
-import { compactDropdownResponse, getPropertyDropdownValues } from "../api/options";
-import { callTool } from "../api/tools";
-import { listEnabledSources, listSources } from "../sources/registry";
-import type { Env } from "../env";
+import { McpServer, type CallToolResult } from "@modelcontextprotocol/server"
+import { Effect } from "effect"
+import { z } from "zod"
 
-function ocrConfig(env: Env) {
-  if (!env.OCR_SERVER_URL) {
-    throw new Error("OCR_SERVER_URL is not configured");
-  }
-  return {
-    serverUrl: env.OCR_SERVER_URL,
-    apiKey: env.OCR_API_KEY ?? "",
-  };
-}
+import { callDropdownTool, callTool } from "../api/tools"
+import { errorMessage } from "../errors"
+import type { Env } from "../env"
+import { appLayer } from "../services"
+import { listEnabledSources, listSources } from "../sources/registry"
 
-const goaInputSchema = z.object({
+const goaF114InputSchema = z.object({
   district: z.string().describe("District code, e.g. 01 = North Goa"),
   taluka: z.string().describe("8-digit taluka code"),
   village: z.string().describe("8-digit village code"),
   survey: z.string().describe("Survey number"),
   subdiv: z.string().describe("Subdivision number"),
-});
+})
+
+const goaOnlineInputSchema = z.object({
+  taluka: z.string().describe("Taluka dropdown value, e.g. 1:1 = Bardez"),
+  village: z.string().describe("Village dropdown value"),
+  survey: z.string().describe("Survey / PT sheet dropdown value"),
+  subdiv: z.string().describe("Subdivision / Chalta dropdown value"),
+  registrationNo: z.string().optional(),
+  wardNo: z.string().optional(),
+  houseNo: z.string().optional(),
+})
+
+const runApp = <A>(env: Env, program: Effect.Effect<A, import("../errors").AppError, import("../services").AppConfig | import("../services").Ocr>) =>
+  Effect.runPromise(
+    program.pipe(
+      Effect.provide(appLayer(env)),
+      Effect.catch((error) =>
+        Effect.fail(new Error(errorMessage(error)))
+      )
+    )
+  )
 
 export function createPropertyMcpServer(env: Env): McpServer {
   const server = new McpServer({
     name: "property-records-gateway",
     version: "1.0.0",
-  });
+  })
 
   server.registerTool(
     "list_property_sources",
@@ -57,7 +70,7 @@ export function createPropertyMcpServer(env: Env): McpServer {
         },
       ],
     })
-  );
+  )
 
   server.registerTool(
     "get_property_dropdown_values",
@@ -80,77 +93,47 @@ export function createPropertyMcpServer(env: Env): McpServer {
           .record(z.string(), z.string())
           .optional()
           .describe(
-            "Already chosen values, e.g. { district: \"01\" } before loading taluka"
+            'Already chosen values, e.g. { district: "01" } before loading taluka'
           ),
       }),
     },
     async (args) => {
-      const result = await getPropertyDropdownValues(
-        args.source,
-        args.field,
-        args.parent ?? {}
-      );
+      const result = await runApp(env, callDropdownTool(args))
+
       return {
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(compactDropdownResponse(result), null, 2),
+            text: JSON.stringify(result, null, 2),
           },
         ],
-      };
+      }
     }
-  );
+  )
 
   for (const source of listEnabledSources()) {
     const inputSchema =
-      source.id === "goa-f114"
-        ? goaInputSchema
-        : z.object({
-            district: z.string().optional(),
-            taluka: z.string().optional(),
-            village: z.string().optional(),
-            survey: z.string().optional(),
-            subdiv: z.string().optional(),
-          });
+      source.id === "goa-f114" ? goaF114InputSchema : goaOnlineInputSchema
 
     server.registerTool(
       source.toolName,
       {
-        description: `${source.description} Official page: ${source.website}`,
+        description: `${source.description} Official page: ${source.website} Returns the visual record (PDF as an embedded resource, or image content) so a multimodal model can read it directly.`,
         inputSchema,
       },
-      async (args: Record<string, unknown>) => {
-        const result = await callTool(
-          source.toolName,
-          args,
-          ocrConfig(env)
-        );
+      async (args: z.infer<typeof goaF114InputSchema> | z.infer<typeof goaOnlineInputSchema>) => {
+        const result = await runApp(env, callTool(source.toolName, args))
+
+        // SAFETY: VisionContentBlock is the MCP 2026-07-28 text/image/resource/resource_link wire shape.
+        const content: CallToolResult["content"] = result.content as CallToolResult["content"]
 
         return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify(
-                {
-                  success: result.success,
-                  source: result.source,
-                  fetchedAt: result.fetchedAt,
-                  captchaAttempts: result.captchaAttempts,
-                  metadata: result.metadata,
-                  llmContext: result.llmContext,
-                  pdfBase64: result.pdfBase64,
-                  analysisHint:
-                    "Decode pdfBase64 to analyze ownership, survey, tenure, occupants, and area. This is informational only unless user obtains a certified copy.",
-                },
-                null,
-                2
-              ),
-            },
-          ],
-        };
+          content,
+          structuredContent: result.structuredContent,
+        }
       }
-    );
+    )
   }
 
-  return server;
+  return server
 }

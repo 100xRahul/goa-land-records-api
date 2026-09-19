@@ -1,0 +1,13 @@
+{
+  "name": "goa-land-records-api",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "manual:goa-online": "tsx scripts/manual-goa-online.ts",
+    "manual:goa-f114": "tsx scripts/manual-goa-f114.ts"
+  },
+  "devDependencies": {
+    "playwright": "^1.55.0",
+    "tsx": "^4.20.5"
+  }
+}

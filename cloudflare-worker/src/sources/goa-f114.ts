@@ -1,14 +1,20 @@
-import {
-  buildPostBody,
-  extractErrorMessage,
-  mergeSetCookie,
-  parseAspNetForm,
-} from "../aspnet";
+import { Effect, Predicate, Ref } from "effect"
 
-const BASE_URL = "https://dslr.goa.gov.in/f114new.aspx";
-const CAPTCHA_URL = "https://dslr.goa.gov.in/Captcha.aspx";
-const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+import { buildPostBody, extractErrorMessage, parseAspNetForm } from "../aspnet"
+import { type AppError, CaptchaError, SiteError } from "../errors"
+import { type FormFields } from "../form"
+import { fetchBytes } from "../http"
+import { extractVisualBytes, type VisualBytes } from "../media"
+import { Ocr } from "../services"
+import { stripHtmlToText } from "./goa-online-parse"
+
+const BASE_URL = "https://dslr.goa.gov.in/f114new.aspx"
+
+const CAPTCHA_URL = "https://dslr.goa.gov.in/Captcha.aspx"
+
+const ROR_PAGE_URL = "https://dslr.goa.gov.in/rorpage.aspx"
+
+const ROR_VIEW_URL = "https://dslr.goa.gov.in/rorview.aspx"
 
 const F = {
   district: "ctl00$ContentPlaceHolder1$ddlDistrict",
@@ -19,260 +25,231 @@ const F = {
   captcha: "ctl00$ContentPlaceHolder1$txtCaptcha",
   ruralUrban: "ctl00$ContentPlaceHolder1$grpRuralUrban",
   viewBtn: "ctl00$ContentPlaceHolder1$btnView",
-};
+}
+
+const CASCADE_TARGETS = [F.district, F.taluka, F.village, F.survey, F.subdiv] as const
 
 export interface LandRecordInput {
-  district: string;
-  taluka: string;
-  village: string;
-  survey: string;
-  subdiv: string;
+  district: string
+  taluka: string
+  village: string
+  survey: string
+  subdiv: string
 }
 
-interface SessionState {
-  cookie: string;
-  form: Record<string, string>;
+export type LandRecordResult = {
+  readonly document: VisualBytes | undefined
+  readonly captchaAttempts: number
+  readonly htmlPreview?: string
+  readonly extras?: FormFields
 }
 
-function isPdf(bytes: Uint8Array): boolean {
-  return (
-    bytes.length > 4 &&
-    bytes[0] === 0x25 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x44 &&
-    bytes[3] === 0x46
-  );
+type SessionState = {
+  readonly cookie: string
+  readonly form: FormFields
 }
 
-function extractPdfFromBytes(bytes: Uint8Array): ArrayBuffer | null {
-  if (isPdf(bytes)) {
-    return bytes.slice().buffer;
+const withRuralUrban = (form: FormFields): FormFields => {
+  if (form[F.ruralUrban]) {
+    return form
   }
 
-  let start = -1;
-  for (let i = 0; i <= bytes.length - 4; i += 1) {
-    if (isPdf(bytes.subarray(i, i + 4))) {
-      start = i;
-      break;
-    }
-  }
-
-  if (start < 0) return null;
-
-  for (let i = bytes.length - 5; i >= start; i -= 1) {
-    if (
-      bytes[i] === 0x25 &&
-      bytes[i + 1] === 0x25 &&
-      bytes[i + 2] === 0x45 &&
-      bytes[i + 3] === 0x4f &&
-      bytes[i + 4] === 0x46
-    ) {
-      return bytes.slice(start, i + 5).buffer;
-    }
-  }
-
-  return null;
+  return { ...form, [F.ruralUrban]: "rbtnRural" }
 }
 
-async function siteGetHtml(
-  cookie: string,
-  url = BASE_URL
-): Promise<{ cookie: string; text: string }> {
-  const headers = new Headers({ "User-Agent": USER_AGENT });
-  if (cookie) headers.set("Cookie", cookie);
+const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
+  // SAFETY: fetchBytes wraps a complete ArrayBuffer from response.arrayBuffer().
+  return bytes.buffer as ArrayBuffer
+}
 
-  const response = await fetch(url, { method: "GET", headers });
-  const text = await response.text();
-  const nextCookie = mergeSetCookie(
+const isRorViewerError = (html: string): boolean =>
+  /failed to complete your request/i.test(html)
+
+const isCaptchaMessage = (message: string): boolean => {
+  const lower = message.toLowerCase()
+
+  return lower.includes("invalid captcha") || lower.includes("captcha")
+}
+
+const isRorPage = (url: string, html: string): boolean =>
+  /rorpage\.aspx/i.test(url) || /rorpage\.aspx/i.test(html)
+
+const siteGet = Effect.fn("goaF114Get")(function* (cookie: string, url = BASE_URL) {
+  return yield* fetchBytes({
+    method: "GET",
+    url,
     cookie,
-    response.headers.get("set-cookie")
-  );
+    headers: {},
+  })
+})
 
-  if (!response.ok) {
-    throw new Error(`Goa site GET failed (${response.status})`);
-  }
-
-  return { cookie: nextCookie, text };
-}
-
-async function sitePostHtml(
-  cookie: string,
-  body: string
-): Promise<{ cookie: string; text: string; bytes: Uint8Array }> {
-  const headers = new Headers({
-    "User-Agent": USER_AGENT,
-    "Content-Type": "application/x-www-form-urlencoded",
-  });
-  if (cookie) headers.set("Cookie", cookie);
-
-  const response = await fetch(BASE_URL, { method: "POST", headers, body });
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  const text = new TextDecoder("utf-8").decode(bytes);
-  const nextCookie = mergeSetCookie(
+const sitePost = Effect.fn("goaF114Post")(function* (cookie: string, body: string) {
+  return yield* fetchBytes({
+    method: "POST",
+    url: BASE_URL,
     cookie,
-    response.headers.get("set-cookie")
-  );
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body,
+  })
+})
 
-  if (!response.ok) {
-    throw new Error(`Goa site POST failed (${response.status})`);
-  }
-
-  return { cookie: nextCookie, text, bytes };
-}
-
-async function postBack(
+const postBack = Effect.fn("goaF114PostBack")(function* (
   state: SessionState,
   eventTarget: string,
-  updates: Record<string, string>
-): Promise<SessionState> {
-  const body = buildPostBody(state.form, updates, eventTarget);
-  const result = await sitePostHtml(state.cookie, body);
+  updates: FormFields
+) {
+  const body = buildPostBody(state.form, updates, eventTarget)
+  const result = yield* sitePost(state.cookie, body)
+
   return {
     cookie: result.cookie,
     form: parseAspNetForm(result.text),
-  };
-}
+  } satisfies SessionState
+})
 
-async function fetchCaptcha(cookie: string): Promise<{
-  cookie: string;
-  bytes: ArrayBuffer;
-}> {
-  const headers = new Headers({ "User-Agent": USER_AGENT });
-  if (cookie) headers.set("Cookie", cookie);
+const fetchCaptcha = Effect.fn("goaF114FetchCaptcha")(function* (cookie: string) {
+  return yield* siteGet(cookie, CAPTCHA_URL)
+})
 
-  const response = await fetch(CAPTCHA_URL, { method: "GET", headers });
-  const bytes = await response.arrayBuffer();
-  const nextCookie = mergeSetCookie(
-    cookie,
-    response.headers.get("set-cookie")
-  );
+const fetchRorViewer = Effect.fn("goaF114FetchRorViewer")(function* (cookie: string) {
+  const result = yield* siteGet(cookie, ROR_VIEW_URL)
+  const document = extractVisualBytes(result.bytes)
 
-  if (!response.ok) {
-    throw new Error(`Captcha fetch failed (${response.status})`);
+  if (document) {
+    return { document, html: "" }
   }
 
-  return { cookie: nextCookie, bytes };
-}
-
-async function solveCaptcha(
-  captchaBytes: ArrayBuffer,
-  ocrServerUrl: string,
-  ocrApiKey: string
-): Promise<string> {
-  const headers: Record<string, string> = {
-    "Content-Type": "image/gif",
-  };
-  if (ocrApiKey) headers["X-API-Key"] = ocrApiKey;
-
-  const response = await fetch(ocrServerUrl, {
-    method: "POST",
-    headers,
-    body: captchaBytes,
-  });
-
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`OCR server error (${response.status}): ${detail}`);
+  if (isRorViewerError(result.text)) {
+    return yield* new SiteError({
+      message: "DSLR RoR viewer returned an error page. Session may have expired.",
+    })
   }
 
-  const json = (await response.json()) as { text?: string; error?: string };
-  const text = (json.text ?? "").replace(/\s+/g, "").trim();
+  return { document: undefined, html: result.text }
+})
 
-  if (!text) {
-    throw new Error(json.error || "OCR server returned empty text");
-  }
+const cascadeDropdowns = Effect.fn("goaF114CascadeDropdowns")(function* (
+  input: LandRecordInput
+) {
+  const initial = yield* siteGet("")
 
-  return text;
-}
-
-export async function fetchLandRecordPdf(
-  input: LandRecordInput,
-  ocrServerUrl: string,
-  ocrApiKey: string,
-  maxAttempts = 3
-): Promise<{ pdf: ArrayBuffer; captchaAttempts: number }> {
-  let captchaAttempts = 0;
-
-  const initial = await siteGetHtml("");
   let state: SessionState = {
     cookie: initial.cookie,
-    form: parseAspNetForm(initial.text),
-  };
-
-  if (!state.form[F.ruralUrban]) {
-    state.form[F.ruralUrban] = "rbtnRural";
+    form: withRuralUrban(parseAspNetForm(initial.text)),
   }
 
-  const values: Record<string, string> = {
+  const values: FormFields = {
     [F.district]: input.district,
     [F.taluka]: input.taluka,
     [F.village]: input.village,
     [F.survey]: input.survey,
     [F.subdiv]: input.subdiv,
-  };
-
-  const steps: Array<[string, string]> = [
-    [F.district, F.district],
-    [F.taluka, F.taluka],
-    [F.village, F.village],
-    [F.survey, F.survey],
-    [F.subdiv, F.subdiv],
-  ];
-
-  for (const [eventTarget, field] of steps) {
-    state = await postBack(state, eventTarget, values);
   }
 
-  while (captchaAttempts < maxAttempts) {
-    captchaAttempts += 1;
+  for (const eventTarget of CASCADE_TARGETS) {
+    state = yield* postBack(state, eventTarget, values)
+  }
 
-    const captcha = await fetchCaptcha(state.cookie);
-    state.cookie = captcha.cookie;
+  return { state, values }
+})
 
-    const captchaText = await solveCaptcha(
-      captcha.bytes,
-      ocrServerUrl,
-      ocrApiKey
-    );
+const submitLandRecordOnce = Effect.fn("goaF114SubmitOnce")(function* (
+  sessionRef: Ref.Ref<SessionState>,
+  captchaAttempts: Ref.Ref<number>,
+  values: FormFields
+) {
+  yield* Ref.update(captchaAttempts, (n) => n + 1)
 
-    const submitBody = buildPostBody(
-      state.form,
-      {
-        ...values,
-        [F.captcha]: captchaText,
+  const state = yield* Ref.get(sessionRef)
+  const captcha = yield* fetchCaptcha(state.cookie)
+
+  yield* Ref.update(sessionRef, (current) => ({
+    ...current,
+    cookie: captcha.cookie,
+  }))
+
+  const ocr = yield* Ocr
+  const captchaText = yield* ocr.solve(toArrayBuffer(captcha.bytes), "image/gif")
+
+  const submitBody = buildPostBody(
+    state.form,
+    {
+      ...values,
+      [F.captcha]: captchaText,
+    },
+    "",
+    { name: F.viewBtn, value: "View Details" }
+  )
+
+  const submit = yield* sitePost(captcha.cookie, submitBody)
+
+  yield* Ref.set(sessionRef, {
+    cookie: submit.cookie,
+    form: parseAspNetForm(submit.text),
+  })
+
+  const errorMessage = extractErrorMessage(submit.text)
+
+  if (isCaptchaMessage(errorMessage)) {
+    return yield* new CaptchaError({ message: errorMessage })
+  }
+
+  const document = extractVisualBytes(submit.bytes)
+  const attempts = yield* Ref.get(captchaAttempts)
+
+  if (document) {
+    return { document, captchaAttempts: attempts } satisfies LandRecordResult
+  }
+
+  if (isRorPage(submit.url, submit.text)) {
+    const ror = yield* fetchRorViewer(submit.cookie)
+
+    if (ror.document) {
+      return { document: ror.document, captchaAttempts: attempts } satisfies LandRecordResult
+    }
+
+    return {
+      document: undefined,
+      captchaAttempts: attempts,
+      htmlPreview: stripHtmlToText(ror.html),
+      extras: {
+        rorPageUrl: ROR_PAGE_URL,
+        rorViewUrl: ROR_VIEW_URL,
       },
-      "",
-      { name: F.viewBtn, value: "View Details" }
-    );
-
-    const submit = await sitePostHtml(state.cookie, submitBody);
-    state.cookie = submit.cookie;
-    state.form = parseAspNetForm(submit.text);
-
-    const error = extractErrorMessage(submit.text).toLowerCase();
-    if (error.includes("invalid captcha") || error.includes("captcha")) {
-      if (captchaAttempts >= maxAttempts) {
-        throw new Error(
-          `Captcha failed after ${maxAttempts} attempts: ${extractErrorMessage(submit.text)}`
-        );
-      }
-      continue;
-    }
-
-    const pdf = extractPdfFromBytes(submit.bytes);
-    if (pdf) {
-      return { pdf, captchaAttempts };
-    }
-
-    const otherError = extractErrorMessage(submit.text);
-    if (otherError) {
-      throw new Error(otherError);
-    }
-
-    throw new Error(
-      "Submit succeeded but no PDF was found in the response. The site may have changed."
-    );
+    } satisfies LandRecordResult
   }
 
-  throw new Error("Unable to fetch land record");
-}
+  if (errorMessage) {
+    return yield* new SiteError({ message: errorMessage })
+  }
+
+  return yield* new SiteError({
+    message:
+      "Submit succeeded but no RoR PDF or viewer page was found. The site may have changed.",
+  })
+})
+
+export const fetchLandRecordPdf = Effect.fn("fetchLandRecordPdf")(function* (
+  input: LandRecordInput
+): Effect.fn.Return<LandRecordResult, AppError, Ocr> {
+  const cascaded = yield* cascadeDropdowns(input)
+  const sessionRef = yield* Ref.make(cascaded.state)
+  const captchaAttempts = yield* Ref.make(0)
+
+  return yield* Effect.retry(
+    submitLandRecordOnce(sessionRef, captchaAttempts, cascaded.values),
+    { times: 2, while: Predicate.isTagged("CaptchaError") }
+  ).pipe(
+    Effect.catchTag("CaptchaError", (error) =>
+      Effect.gen(function* () {
+        const attempts = yield* Ref.get(captchaAttempts)
+
+        return yield* new CaptchaError({
+          message: `Captcha failed after ${attempts} attempts: ${error.message}`,
+        })
+      })
+    )
+  )
+})

@@ -71,6 +71,7 @@ Or via local proxy if your client needs it:
 | `list_property_sources` | Lists available govt portals |
 | `get_property_dropdown_values` | **Dropdown values** (codes + labels) — district/taluka/village/survey/subdiv |
 | `fetch_goa_land_record` | Fetches Goa Form I/XIV PDF + metadata |
+| `fetch_goa_online_property_register` | REV31 search → HTML preview + optional preview PDF + map URL |
 
 Use `get_property_dropdown_values` step-by-step so the LLM never guesses codes:
 
@@ -81,7 +82,7 @@ Use `get_property_dropdown_values` step-by-step so the LLM never guesses codes:
 → fetch_goa_land_record with the chosen codes
 ```
 
-Goa Online (REV31) is the same pattern but starts at `taluka` (values like `1:1` for Bardez, not DSLR 8-digit codes).
+Goa Online (REV31) is the same pattern but starts at `taluka` (values like `1:1` for Bardez, not DSLR 8-digit codes). Fetch returns `htmlPreview`, optional `pdfBase64` (preview PDF), and `mapUrl` when available.
 
 New fetch tools auto-register when a source is enabled in `sources/registry.ts`.
 
