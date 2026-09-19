@@ -143,7 +143,7 @@ async def render_pdf(
     request: Request,
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> dict[str, object]:
-    """Rasterize each PDF page to its own PNG. Form I & XIV is often multi-page."""
+    """Rasterize each PDF page to its own PNG. Bytes stay in memory and are discarded with the request."""
     check_api_key(x_api_key)
     pdf_bytes = await request.body()
 

@@ -65,6 +65,7 @@ structuredContent
 ```
 
 - Government PDFs (DSLR Form I & XIV, Goa Online preview/map) are rasterized via OCR `/render-pdf` before MCP. Each PDF page becomes its own MCP `type: "image"` (up to 20 pages). Do not stack pages into one tall PNG and do not attach `application/pdf` as an embedded `resource`. If the PDF is longer, say so in the text. Instruction text must match attached blocks.
+- Never persist fetched records. PDF/PNG/captcha bytes stay in request memory on the Worker and OCR box, then drop when the response is sent. KV is only for geography dropdown names/codes. Do not write records to disk, R2, or logs.
 
 - Government viewer URLs are session-bound; do not treat them as durable public links.
 - Captcha bytes never go to the LLM.
@@ -94,6 +95,7 @@ Always:
 
 - Keep billing out of `/mcp` until explicitly asked to wire it.
 - Prefer attaching the RoR as MCP image content (PNG).
+- Keep land-record bytes ephemeral. Do not save PDFs or page images after the tool result is sent.
 
 Ask first:
 
