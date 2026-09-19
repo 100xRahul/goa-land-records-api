@@ -2,4 +2,5 @@ fastapi
 uvicorn[standard]
 ddddocr
 pypdf
+pypdfium2
 pydantic

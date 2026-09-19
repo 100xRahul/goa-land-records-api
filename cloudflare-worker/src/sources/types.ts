@@ -18,6 +18,7 @@ export type FetchResult = {
   readonly captchaAttempts: number
   readonly htmlPreview?: string
   readonly mapUrl?: string
+  readonly mapDocument?: VisualDocument
   readonly extras?: FormFields
 }
 

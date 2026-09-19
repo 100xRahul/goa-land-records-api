@@ -19,6 +19,15 @@ export const DropdownRequest = Schema.Struct({
 
 export type DropdownRequest = typeof DropdownRequest.Type
 
+export const GeographyRequest = Schema.Struct({
+  source: SourceId,
+  district: Schema.optional(Schema.String),
+  taluka: Schema.optional(Schema.String),
+  village: Schema.optional(Schema.String),
+})
+
+export type GeographyRequest = typeof GeographyRequest.Type
+
 export const OptionsBody = Schema.Struct({
   field: Schema.String,
   parent: Schema.optional(StringFields),

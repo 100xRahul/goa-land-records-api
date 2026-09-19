@@ -1,5 +1,6 @@
 import { Effect, Match, Schema } from "effect"
 
+import { DropdownCache, dropdownCacheKey } from "../cache/dropdown-cache"
 import { type AppError, NotFoundError, ValidationError } from "../errors"
 import { type FormFields } from "../form"
 import type { FieldName, OptionsResult } from "../sources/options-types"
@@ -44,7 +45,7 @@ export const getPropertyDropdownValues = Effect.fn("getPropertyDropdownValues")(
     sourceId: string,
     field: string,
     parent: FormFields
-  ): Effect.fn.Return<OptionsResult, AppError> {
+  ): Effect.fn.Return<OptionsResult, AppError, DropdownCache> {
     const source = getSource(sourceId)
 
     if (!source) {
@@ -77,15 +78,42 @@ export const getPropertyDropdownValues = Effect.fn("getPropertyDropdownValues")(
       )
     )
 
-    return yield* dropdownValuesForSource(sourceId, decodedField, parent)
+    const cache = yield* DropdownCache
+    const cacheKey = dropdownCacheKey(sourceId, decodedField, parent)
+
+    if (cacheKey) {
+      const hit = yield* cache.getDropdown(cacheKey)
+
+      if (hit) {
+        return hit
+      }
+    }
+
+    const live = yield* dropdownValuesForSource(sourceId, decodedField, parent)
+
+    if (cacheKey) {
+      yield* cache.putDropdown(cacheKey, live)
+    }
+
+    return live
   }
 )
 
-export const compactDropdownResponse = (result: OptionsResult) => ({
-  source: result.source,
-  field: result.field,
-  next: result.nextField,
-  parent: result.parent,
-  values: result.options.map((option) => ({ v: option.value, l: option.label })),
-  hint: result.hint,
-})
+export const compactDropdownResponse = (result: OptionsResult) => {
+  const response = {
+    source: result.source,
+    field: result.field,
+    status: result.status,
+    cached: Boolean(result.cached),
+    next: result.nextField,
+    parent: result.parent,
+    values: result.options.map((option) => ({ v: option.value, l: option.label })),
+    hint: result.hint,
+  }
+
+  if (result.upstreamError) {
+    return { ...response, upstreamError: result.upstreamError }
+  }
+
+  return response
+}

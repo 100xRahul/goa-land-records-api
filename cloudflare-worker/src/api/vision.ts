@@ -1,9 +1,8 @@
-import { Match } from "effect"
-
 import { type FormFields } from "../form"
 import {
   filenameForStem,
   fromBase64,
+  isImageMime,
   PDF_MIME,
   toBase64,
   type ImageMime,
@@ -19,25 +18,6 @@ import type {
 
 const MODEL_AUDIENCE: Array<"user" | "assistant"> = ["user", "assistant"]
 
-const documentKind = (mimeType: VisualDocument["mimeType"]): DocumentRef["kind"] =>
-  mimeType === PDF_MIME ? "pdf" : "image"
-
-const recordUri = (sourceId: string, filename: string): string =>
-  `goa-records://${sourceId}/${encodeURIComponent(filename)}`
-
-const pdfBlock = (sourceId: string, document: VisualDocument): VisionContentBlock => ({
-  type: "resource",
-  resource: {
-    uri: recordUri(sourceId, document.filename),
-    mimeType: PDF_MIME,
-    blob: toBase64(document.bytes),
-    annotations: {
-      audience: MODEL_AUDIENCE,
-      priority: 1,
-    },
-  },
-})
-
 const imageBlock = (
   mimeType: ImageMime,
   bytes: ArrayBuffer
@@ -51,27 +31,27 @@ const imageBlock = (
   },
 })
 
-const visualBlock = (
-  sourceId: string,
-  document: VisualDocument
-): VisionContentBlock =>
-  Match.value(document.mimeType).pipe(
-    Match.when(PDF_MIME, () => pdfBlock(sourceId, document)),
-    Match.orElse((mimeType) => imageBlock(mimeType, document.bytes))
-  )
+const asImage = (document: VisualDocument | null | undefined): VisualDocument | undefined => {
+  if (!document || !isImageMime(document.mimeType)) {
+    return undefined
+  }
+
+  return document
+}
 
 const mapLink = (mapUrl: string): VisionContentBlock => ({
   type: "resource_link",
   uri: mapUrl,
   name: "plot-map.pdf",
-  description:
-    "Plot map PDF from OneMap Goa GIS. Fetch this URL if a map is needed; it is a public HTTPS resource.",
+  description: "Full plot map PDF on OneMap Goa GIS (open in a browser).",
   mimeType: PDF_MIME,
 })
 
 const instructionText = (
   source: PropertySource,
-  hasVisual: boolean,
+  hasRecordImage: boolean,
+  hasMapImage: boolean,
+  hasMapLink: boolean,
   hasHtml: boolean,
   includeHtml: boolean,
   htmlPreview: string | undefined
@@ -85,18 +65,26 @@ const instructionText = (
       : "Document type: informational Record of Rights preview (not a legally signed copy).",
   ]
 
-  if (hasVisual) {
+  if (hasRecordImage) {
     lines.push(
-      "A visual copy of the official record is attached as image and/or PDF content.",
-      "Read that attached document directly for ownership, survey, subdivision, occupants, tenure, and area.",
+      "A visual copy of the official record is attached as image content.",
+      "Read the attached image for ownership, survey, subdivision, occupants, tenure, and area.",
       "Do not decode base64 from this text."
     )
   } else if (hasHtml) {
-    lines.push(
-      "No PDF or image was returned by the portal. Use the HTML preview text below."
-    )
+    lines.push("No register image was returned. Use the HTML preview text below.")
   } else {
     lines.push("No visual record or HTML preview was returned.")
+  }
+
+  if (hasMapImage) {
+    lines.push("A plot map image is attached.")
+  }
+
+  if (hasMapLink) {
+    lines.push(
+      "A resource_link to the full GIS PDF is included so a person can open it in a browser."
+    )
   }
 
   lines.push(
@@ -118,19 +106,22 @@ export const toToolResult = (
     readonly document: VisualDocument | null
     readonly htmlPreview?: string
     readonly mapUrl?: string
+    readonly mapDocument?: VisualDocument
     readonly extras?: FormFields
   }
 ): ToolCallResult => {
-  const hasVisual = result.document !== null
+  const recordImage = asImage(result.document)
+  const mapImage = asImage(result.mapDocument)
   const hasHtml = Boolean(result.htmlPreview)
+  const hasMapLink = Boolean(result.mapUrl)
 
-  const includeHtml =
-    Boolean(result.htmlPreview) &&
-    (!hasVisual || source.id === "goa-online-property-register")
+  const includeHtml = hasHtml && !recordImage && !mapImage
 
   const llmContext = instructionText(
     source,
-    hasVisual,
+    Boolean(recordImage),
+    Boolean(mapImage),
+    hasMapLink,
     hasHtml,
     includeHtml,
     result.htmlPreview
@@ -143,19 +134,23 @@ export const toToolResult = (
     },
   ]
 
-  if (result.document) {
-    content.push(visualBlock(source.id, result.document))
+  if (recordImage && isImageMime(recordImage.mimeType)) {
+    content.push(imageBlock(recordImage.mimeType, recordImage.bytes))
+  }
+
+  if (mapImage && isImageMime(mapImage.mimeType)) {
+    content.push(imageBlock(mapImage.mimeType, mapImage.bytes))
   }
 
   if (result.mapUrl) {
     content.push(mapLink(result.mapUrl))
   }
 
-  const documentRef = result.document
+  const documentRef: DocumentRef | undefined = recordImage
     ? {
-        kind: documentKind(result.document.mimeType),
-        mimeType: result.document.mimeType,
-        filename: result.document.filename,
+        kind: "image",
+        mimeType: recordImage.mimeType,
+        filename: recordImage.filename,
       }
     : undefined
 

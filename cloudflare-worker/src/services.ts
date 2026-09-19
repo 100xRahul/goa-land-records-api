@@ -1,8 +1,10 @@
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Match, Schema } from "effect"
 
 import type { Env } from "./env"
-import { ConfigError, NetworkError, OcrError } from "./errors"
+import { CaptchaError, ConfigError, NetworkError, OcrError } from "./errors"
 import { fetchBytes } from "./http"
+import { DropdownCache } from "./cache/dropdown-cache"
+import { PNG_MIME, sniffImageMime } from "./media"
 
 const OcrResponse = Schema.Struct({
   text: Schema.optional(Schema.String),
@@ -47,12 +49,23 @@ const solveCaptcha = Effect.fn("solveCaptcha")(function* (
     headers: Object.fromEntries(headers.entries()),
     body: bytes,
   }).pipe(
-    Effect.catchTag(
-      "HttpStatusError",
-      (error) =>
-        new OcrError({
-          message: `OCR server error (${error.status}): ${error.message}`,
-        })
+    Effect.catchTag("HttpStatusError", (error) =>
+      Match.value(error.status).pipe(
+        Match.when(422, () =>
+          Effect.fail(
+            new CaptchaError({
+              message: "OCR could not read captcha. Retrying with a new image.",
+            })
+          )
+        ),
+        Match.orElse(() =>
+          Effect.fail(
+            new OcrError({
+              message: `OCR server error (${error.status}): ${error.message}`,
+            })
+          )
+        )
+      )
     )
   )
 
@@ -71,12 +84,71 @@ const solveCaptcha = Effect.fn("solveCaptcha")(function* (
   const text = (decoded.text ?? "").replace(/\s+/g, "").trim()
 
   if (!text) {
-    return yield* new OcrError({
-      message: decoded.error || "OCR server returned empty text",
+    return yield* new CaptchaError({
+      message: decoded.error || "OCR could not read captcha. Retrying with a new image.",
     })
   }
 
   return text
+})
+
+const renderPdfUrl = (ocrServerUrl: string): string => {
+  const parsed = new URL(ocrServerUrl)
+  parsed.pathname = "/render-pdf"
+  parsed.search = ""
+
+  return parsed.href
+}
+
+const renderPdf = Effect.fn("renderPdf")(function* (
+  config: AppConfigValue,
+  bytes: ArrayBuffer
+) {
+  if (!config.ocrServerUrl) {
+    return yield* new ConfigError({ message: "OCR_SERVER_URL is not configured" })
+  }
+
+  const headers = new Headers()
+
+  headers.set("Content-Type", "application/pdf")
+
+  if (config.ocrApiKey) {
+    headers.set("X-API-Key", config.ocrApiKey)
+  }
+
+  const payload = new Uint8Array(bytes.byteLength)
+  payload.set(new Uint8Array(bytes))
+
+  const result = yield* fetchBytes({
+    method: "POST",
+    url: renderPdfUrl(config.ocrServerUrl),
+    cookie: "",
+    headers: Object.fromEntries(headers.entries()),
+    body: payload,
+  }).pipe(
+    Effect.catchTag(
+      "HttpStatusError",
+      (error) =>
+        new OcrError({
+          message: `PDF render error (${error.status}): ${error.message}`,
+        })
+    )
+  )
+
+  if (result.bytes.byteLength === 0) {
+    return yield* new OcrError({ message: "PDF render returned an empty image" })
+  }
+
+  const copy = new Uint8Array(result.bytes.byteLength)
+  copy.set(result.bytes)
+
+  if (sniffImageMime(copy) !== PNG_MIME) {
+    return yield* new OcrError({
+      message: "PDF render did not return a PNG image",
+    })
+  }
+
+  return copy.buffer
 })
 
 export class Ocr extends Context.Service<
@@ -85,7 +157,10 @@ export class Ocr extends Context.Service<
     readonly solve: (
       bytes: ArrayBuffer,
       contentType: string
-    ) => Effect.Effect<string, ConfigError | NetworkError | OcrError>
+    ) => Effect.Effect<string, CaptchaError | ConfigError | NetworkError | OcrError>
+    readonly renderPdf: (
+      bytes: ArrayBuffer
+    ) => Effect.Effect<ArrayBuffer, ConfigError | NetworkError | OcrError>
   }
 >()("Ocr") {
   static readonly layer = Layer.effect(
@@ -95,12 +170,13 @@ export class Ocr extends Context.Service<
 
       return Ocr.of({
         solve: (bytes, contentType) => solveCaptcha(config, bytes, contentType),
+        renderPdf: (bytes) => renderPdf(config, bytes),
       })
     })
   )
 }
 
-export const appLayer = (env: Env): Layer.Layer<AppConfig | Ocr> => {
+export const appLayer = (env: Env): Layer.Layer<AppConfig | Ocr | DropdownCache> => {
   const configLayer = Layer.succeed(
     AppConfig,
     AppConfig.of({
@@ -110,5 +186,11 @@ export const appLayer = (env: Env): Layer.Layer<AppConfig | Ocr> => {
     })
   )
 
-  return Layer.mergeAll(configLayer, Ocr.layer.pipe(Layer.provide(configLayer)))
+  const cacheLayer = DropdownCache.layer(env.DROPDOWN_CACHE)
+
+  return Layer.mergeAll(
+    configLayer,
+    Ocr.layer.pipe(Layer.provide(configLayer)),
+    cacheLayer
+  )
 }

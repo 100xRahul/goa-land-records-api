@@ -10,13 +10,18 @@ export interface FieldOption {
   label: string;
 }
 
+import type { DropdownStatus } from "./dropdown-status";
+
 export interface OptionsResult {
   source: string;
   field: FieldName;
   nextField: FieldName | null;
   parent: Record<string, string>;
-  options: FieldOption[];
+  options: ReadonlyArray<FieldOption>;
+  status: DropdownStatus;
+  upstreamError?: string;
   hint: string;
+  cached?: boolean;
 }
 
 export interface SourceFieldMeta {

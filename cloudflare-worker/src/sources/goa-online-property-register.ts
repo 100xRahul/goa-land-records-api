@@ -3,7 +3,9 @@ import { Effect, Predicate, Ref } from "effect"
 import { buildPostBody } from "../aspnet"
 import { CaptchaError, SiteError } from "../errors"
 import { type FormFields } from "../form"
-import { filenameForStem } from "../media"
+import { fetchBytes } from "../http"
+import { extractVisualBytes } from "../media"
+import { toPngDocument } from "../render-document"
 import {
   buildMapUrl,
   extractGoaOnlineError,
@@ -78,6 +80,26 @@ const submitValuesOf = (
 
   return submitValues
 }
+
+const fetchPlotMapImage = Effect.fn("goaOnlineFetchPlotMapImage")(function* (
+  mapUrl: string,
+  stem: string
+) {
+  const result = yield* fetchBytes({
+    method: "GET",
+    url: mapUrl,
+    cookie: "",
+    headers: {},
+  })
+
+  const visual = extractVisualBytes(result.bytes)
+
+  if (!visual) {
+    return undefined
+  }
+
+  return yield* toPngDocument(visual, stem)
+})
 
 const searchGoaOnlinePropertyRegister = Effect.fn(
   "searchGoaOnlinePropertyRegister"
@@ -178,7 +200,7 @@ export const fetchGoaOnlinePropertyRegister = Effect.fn(
   const panelHtml = extractPanelInnerHtml(state.html, "Main_pnlAllPanels")
   const htmlPreview = stripHtmlToText(panelHtml)
 
-  const preview = encRequestId
+  const previewVisual = encRequestId
     ? yield* fetchGoaOnlinePreviewPdf(state.cookie, encRequestId).pipe(
         Effect.map((fetched) => fetched.document),
         Effect.catch(() => Effect.succeed(undefined))
@@ -189,24 +211,33 @@ export const fetchGoaOnlinePropertyRegister = Effect.fn(
     .replace(/[^a-zA-Z0-9._-]+/g, "_")
     .slice(0, 80)
 
+  const document = previewVisual
+    ? yield* toPngDocument(previewVisual, `goa-property-register-${slug}`).pipe(
+        Effect.catch(() => Effect.succeed(undefined))
+      )
+    : undefined
+
   const mapUrl = buildMapUrl(villRorId, surveyNo, subdivNo)
 
+  const mapDocument = mapUrl
+    ? yield* fetchPlotMapImage(mapUrl, `goa-plot-map-${slug}`).pipe(
+        Effect.catch(() => Effect.succeed(undefined))
+      )
+    : undefined
+
+  const extras: FormFields = {
+    encRequestId,
+    villRorId,
+    surveyNo,
+    subdivNo,
+  }
+
   return {
-    document: preview
-      ? {
-          bytes: preview.bytes,
-          mimeType: preview.mimeType,
-          filename: filenameForStem(`goa-property-register-${slug}`, preview.mimeType),
-        }
-      : null,
+    document: document ?? null,
     captchaAttempts,
     htmlPreview: htmlPreview || undefined,
     mapUrl,
-    extras: {
-      encRequestId,
-      villRorId,
-      surveyNo,
-      subdivNo,
-    },
+    mapDocument,
+    extras,
   } satisfies FetchResult
 })

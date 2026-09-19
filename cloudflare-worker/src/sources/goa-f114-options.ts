@@ -4,6 +4,7 @@ import { buildPostBody, parseAspNetForm, parseSelectOptions } from "../aspnet"
 import { type AppError, ValidationError } from "../errors"
 import { type FormFields } from "../form"
 import { fetchBytes } from "../http"
+import { buildDropdownHint, resolveDropdownStatus } from "./dropdown-status"
 import type { FieldName, OptionsResult } from "./options-types"
 
 const BASE_URL = "https://dslr.goa.gov.in/f114new.aspx"
@@ -45,13 +46,22 @@ const withRuralUrban = (form: FormFields): FormFields => {
   return { ...form, [F.ruralUrban]: "rbtnRural" }
 }
 
-const valuesFromParent = (parent: FormFields): FormFields => ({
-  [F.district]: parent.district ?? "",
-  [F.taluka]: parent.taluka ?? "",
-  [F.village]: parent.village ?? "",
-  [F.survey]: parent.survey ?? "",
-  [F.subdiv]: parent.subdiv ?? "",
-})
+const dropdownValues = (
+  parent: FormFields,
+  include: ReadonlyArray<(typeof FIELD_ORDER)[number]>
+): FormFields => {
+  const out: FormFields = {}
+
+  for (const field of include) {
+    const value = parent[field]
+
+    if (value !== undefined && value !== "") {
+      out[F[field]] = value
+    }
+  }
+
+  return out
+}
 
 const nextField = (field: GoaF114Field): GoaF114Field | null =>
   Match.value(field).pipe(
@@ -62,15 +72,6 @@ const nextField = (field: GoaF114Field): GoaF114Field | null =>
     Match.orElse(() => null)
   )
 
-const buildHint = (field: GoaF114Field): string => {
-  const next = nextField(field)
-
-  if (!next) {
-    return "All values collected. Call fetch_goa_land_record with the selected codes."
-  }
-
-  return `Pick one value, then request dropdown values for "${next}" with parent updated.`
-}
 
 const loadForm = Effect.fn("goaF114LoadForm")(function* (cookie: string) {
   const result = yield* fetchBytes({
@@ -100,7 +101,7 @@ const sitePost = Effect.fn("goaF114OptionsPost")(function* (cookie: string, body
 
   return {
     cookie: result.cookie,
-    form: parseAspNetForm(result.text),
+    form: withRuralUrban(parseAspNetForm(result.text)),
     html: result.text,
   } satisfies OptionsSession
 })
@@ -122,7 +123,7 @@ const cascadeToField = Effect.fn("goaF114CascadeToField")(function* (
       })
     }
 
-    const updates = valuesFromParent(parent)
+    const updates = dropdownValues(parent, FIELD_ORDER.slice(0, i + 1))
     const body = buildPostBody(state.form, updates, SELECT_BY_FIELD[field])
 
     state = yield* sitePost(state.cookie, body)
@@ -155,15 +156,32 @@ export const getGoaF114Options = Effect.fn("getGoaF114Options")(function* (
   )
 
   const session = yield* loadFieldSession(decoded, parent)
-  const options = parseSelectOptions(session.html, SELECT_BY_FIELD[decoded])
+  const selectName = SELECT_BY_FIELD[decoded]
+  const options = parseSelectOptions(session.html, selectName)
+
+  const { status, upstreamError } = resolveDropdownStatus(
+    session.html,
+    selectName,
+    options,
+    decoded
+  )
+
+  const following = nextField(decoded)
 
   return {
     source: "goa-f114",
     field: decoded,
-    nextField: nextField(decoded),
+    nextField: status === "ok" ? following : null,
     parent,
     options,
-    hint: buildHint(decoded),
+    status,
+    upstreamError,
+    hint: buildDropdownHint(
+      decoded,
+      following,
+      status,
+      "fetch_goa_land_record"
+    ),
   } satisfies OptionsResult
 })
 

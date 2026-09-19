@@ -2,23 +2,24 @@ import { McpServer, type CallToolResult } from "@modelcontextprotocol/server"
 import { Effect } from "effect"
 import { z } from "zod"
 
-import { callDropdownTool, callTool } from "../api/tools"
-import { errorMessage } from "../errors"
+import { callDropdownTool, callGeographyTool, callTool } from "../api/tools"
+import type { DropdownCache } from "../cache/dropdown-cache"
+import { type AppError, errorMessage } from "../errors"
 import type { Env } from "../env"
-import { appLayer } from "../services"
+import { type AppConfig, appLayer, type Ocr } from "../services"
 import { listEnabledSources, listSources } from "../sources/registry"
 
 const goaF114InputSchema = z.object({
-  district: z.string().describe("District code, e.g. 01 = North Goa"),
-  taluka: z.string().describe("8-digit taluka code"),
-  village: z.string().describe("8-digit village code"),
+  district: z.string().describe("District name or code, e.g. North Goa or 01"),
+  taluka: z.string().describe("Taluka name or official code, e.g. Ponda"),
+  village: z.string().describe("Village name or official code, e.g. Durbhat"),
   survey: z.string().describe("Survey number"),
   subdiv: z.string().describe("Subdivision number"),
 })
 
 const goaOnlineInputSchema = z.object({
-  taluka: z.string().describe("Taluka dropdown value, e.g. 1:1 = Bardez"),
-  village: z.string().describe("Village dropdown value"),
+  taluka: z.string().describe("Taluka name or Goa Online value, e.g. Bardez or 1:1"),
+  village: z.string().describe("Village name or Goa Online dropdown value"),
   survey: z.string().describe("Survey / PT sheet dropdown value"),
   subdiv: z.string().describe("Subdivision / Chalta dropdown value"),
   registrationNo: z.string().optional(),
@@ -26,7 +27,7 @@ const goaOnlineInputSchema = z.object({
   houseNo: z.string().optional(),
 })
 
-const runApp = <A>(env: Env, program: Effect.Effect<A, import("../errors").AppError, import("../services").AppConfig | import("../services").Ocr>) =>
+const runApp = <A>(env: Env, program: Effect.Effect<A, AppError, AppConfig | Ocr | DropdownCache>) =>
   Effect.runPromise(
     program.pipe(
       Effect.provide(appLayer(env)),
@@ -73,13 +74,41 @@ export function createPropertyMcpServer(env: Env): McpServer {
   )
 
   server.registerTool(
+    "get_property_geography",
+    {
+      description:
+        "Look up official place names and codes (cached). With no taluka, returns districts and talukas only. " +
+        "Pass taluka (name or code, e.g. Ponda) to list that taluka's villages. " +
+        "Pass village to pin one place. Fetch tools accept these names directly.",
+      inputSchema: z.object({
+        source: z
+          .enum(["goa-f114", "goa-online-property-register"])
+          .describe("Which government portal"),
+        district: z.string().optional().describe("District name or code, e.g. North Goa"),
+        taluka: z.string().optional().describe("Taluka name or code, e.g. Ponda"),
+        village: z.string().optional().describe("Village name or code, e.g. Durbhat"),
+      }),
+    },
+    async (args) => {
+      const result = await runApp(env, callGeographyTool(args))
+
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify(result),
+          },
+        ],
+      }
+    }
+  )
+
+  server.registerTool(
     "get_property_dropdown_values",
     {
       description:
-        "Get actual dropdown option values (codes + labels) from a property portal. " +
-        "Call step-by-step: district → taluka → village → survey → subdiv for goa-f114; " +
-        "taluka → village → survey → subdiv for goa-online-property-register. " +
-        "Pass prior selections in parent so dependent lists load correctly.",
+        "Get dropdown option values (codes + labels). Prefer get_property_geography for district/taluka/village. " +
+        "Use this for survey and subdiv only. Skip it if the user already provided survey and subdiv — fetch instead.",
       inputSchema: z.object({
         source: z
           .enum(["goa-f114", "goa-online-property-register"])
@@ -104,7 +133,7 @@ export function createPropertyMcpServer(env: Env): McpServer {
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(result, null, 2),
+            text: JSON.stringify(result),
           },
         ],
       }
@@ -118,13 +147,13 @@ export function createPropertyMcpServer(env: Env): McpServer {
     server.registerTool(
       source.toolName,
       {
-        description: `${source.description} Official page: ${source.website} Returns the visual record (PDF as an embedded resource, or image content) so a multimodal model can read it directly.`,
+        description: `${source.description} Official page: ${source.website} Accepts place names or official codes. Returns a visual image the model can read.`,
         inputSchema,
       },
       async (args: z.infer<typeof goaF114InputSchema> | z.infer<typeof goaOnlineInputSchema>) => {
         const result = await runApp(env, callTool(source.toolName, args))
 
-        // SAFETY: VisionContentBlock is the MCP 2026-07-28 text/image/resource/resource_link wire shape.
+        // SAFETY: VisionContentBlock is the MCP 2026-07-28 text/image/resource_link wire shape.
         const content: CallToolResult["content"] = result.content as CallToolResult["content"]
 
         return {

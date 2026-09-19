@@ -14,19 +14,20 @@ import type { PropertySource, ToolCallResult } from "../sources/types"
 import { compactDropdownResponse, getPropertyDropdownValues } from "./options"
 import {
   DropdownRequest,
+  GeographyRequest,
   GoaOnlineInput,
   LandRecordInput,
   parentFields,
 } from "./schemas"
 import { toToolResult } from "./vision"
+import { getPropertyGeography, resolveF114Place, resolveOnlinePlace } from "../sources/geography"
 
 const DROPDOWN_TOOL = {
   type: "function" as const,
   function: {
     name: "get_property_dropdown_values",
     description:
-      "List dropdown option values (code + label) from goa-f114 or goa-online-property-register. " +
-      "Use parent to pass prior selections before loading dependent lists.",
+      "List survey or subdiv values from a property portal. Do not use this for district/taluka/village — use get_property_geography. Skip this entirely if the user already gave survey and subdiv.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -52,6 +53,40 @@ const DROPDOWN_TOOL = {
   },
 }
 
+const GEOGRAPHY_TOOL = {
+  type: "function" as const,
+  function: {
+    name: "get_property_geography",
+    description:
+      "Look up official place names and codes (cached). With no taluka, returns districts and talukas only. " +
+      "Pass taluka (name or code, e.g. Ponda) to list that taluka's villages. " +
+      "Pass village to pin one place. Fetch tools accept these names directly.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["source"],
+      properties: {
+        source: {
+          type: "string",
+          enum: ["goa-f114", "goa-online-property-register"],
+        },
+        district: {
+          type: "string",
+          description: "Optional district name or code, e.g. North Goa or 01",
+        },
+        taluka: {
+          type: "string",
+          description: "Optional taluka name or code, e.g. Ponda",
+        },
+        village: {
+          type: "string",
+          description: "Optional village name or code, e.g. Durbhat",
+        },
+      },
+    },
+  },
+}
+
 export const getToolDefinitions = () => {
   const fetchTools = listEnabledSources().map((source) => ({
     type: "function" as const,
@@ -62,7 +97,7 @@ export const getToolDefinitions = () => {
     },
   }))
 
-  return [DROPDOWN_TOOL, ...fetchTools]
+  return [GEOGRAPHY_TOOL, DROPDOWN_TOOL, ...fetchTools]
 }
 
 const decodeArgs = <A>(
@@ -91,6 +126,19 @@ export const callDropdownTool = Effect.fn("callDropdownTool")(function* (
   )
 
   return compactDropdownResponse(result)
+})
+
+export const callGeographyTool = Effect.fn("callGeographyTool")(function* (
+  args: typeof Schema.Json.Type | undefined
+) {
+  const decoded = yield* decodeArgs(GeographyRequest, args, "geography arguments")
+
+  return yield* getPropertyGeography(
+    decoded.source,
+    decoded.district,
+    decoded.taluka,
+    decoded.village
+  )
 })
 
 export const getOpenApiSpec = (baseUrl: string) => {
@@ -143,8 +191,6 @@ export const getOpenApiSpec = (baseUrl: string) => {
   }
 }
 
-const metadataOf = (fields: FormFields): FormFields => fields
-
 const requireEnabled = (
   source: PropertySource | undefined,
   missing: string
@@ -174,7 +220,7 @@ export const callTool = Effect.fn("callTool")(function* (
     const dropdown = yield* callDropdownTool(args)
 
     const fetchedAt = new Date().toISOString()
-    const text = JSON.stringify(dropdown, null, 2)
+    const text = JSON.stringify(dropdown)
 
     return {
       success: true,
@@ -196,6 +242,31 @@ export const callTool = Effect.fn("callTool")(function* (
     } satisfies ToolCallResult
   }
 
+  if (toolName === "get_property_geography") {
+    const geography = yield* callGeographyTool(args)
+    const fetchedAt = new Date().toISOString()
+    const text = JSON.stringify(geography)
+
+    return {
+      success: true,
+      source: geography.source,
+      tool: toolName,
+      fetchedAt,
+      captchaAttempts: 0,
+      content: [{ type: "text" as const, text }],
+      structuredContent: {
+        success: true as const,
+        source: geography.source,
+        tool: toolName,
+        fetchedAt,
+        captchaAttempts: 0,
+        metadata: {},
+      },
+      metadata: {},
+      llmContext: geography.hint,
+    } satisfies ToolCallResult
+  }
+
   const source = yield* requireEnabled(
     getSourceByToolName(toolName),
     `Unknown tool: ${toolName}`
@@ -205,19 +276,53 @@ export const callTool = Effect.fn("callTool")(function* (
     Match.when("fetch_goa_land_record", () =>
       Effect.gen(function* () {
         const input = yield* decodeArgs(LandRecordInput, args, "land record arguments")
-        const result = yield* fetchGoaF114(input)
 
-        return toToolResult(source, metadataOf(input), result)
+        const place = yield* resolveF114Place(
+          input.district,
+          input.taluka,
+          input.village
+        )
+
+        const result = yield* fetchGoaF114({
+          district: place.district,
+          taluka: place.taluka,
+          village: place.village,
+          survey: input.survey,
+          subdiv: input.subdiv,
+        })
+
+        return toToolResult(
+          source,
+          {
+            district: place.district,
+            taluka: place.taluka,
+            village: place.village,
+            survey: input.survey,
+            subdiv: input.subdiv,
+          },
+          result
+        )
       })
     ),
     Match.when("fetch_goa_online_property_register", () =>
       Effect.gen(function* () {
         const input = yield* decodeArgs(GoaOnlineInput, args, "property register arguments")
-        const result = yield* fetchGoaOnline(input)
+
+        const place = yield* resolveOnlinePlace(input.taluka, input.village)
+
+        const result = yield* fetchGoaOnline({
+          taluka: place.taluka,
+          village: place.village,
+          survey: input.survey,
+          subdiv: input.subdiv,
+          registrationNo: input.registrationNo,
+          wardNo: input.wardNo,
+          houseNo: input.houseNo,
+        })
 
         const metadata: FormFields = {
-          taluka: input.taluka,
-          village: input.village,
+          taluka: place.taluka,
+          village: place.village,
           survey: input.survey,
           subdiv: input.subdiv,
         }

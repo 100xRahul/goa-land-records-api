@@ -10,7 +10,7 @@ Cloudflare Worker
   ├── /api/tools    → OpenAI function-calling
   └── /api/v1/...   → REST fetch
     ↓
-Your OCR server (ddddocr captcha + optional PDF text)
+Your OCR server (ddddocr captcha + PDF → PNG)
     ↓
 Government websites
 ```
@@ -20,7 +20,7 @@ Government websites
 ```
 goa-land-records-api/
 ├── cloudflare-worker/   # API + serverless MCP at /mcp
-└── ocr-server/          # your server: captcha OCR + PDF text
+└── ocr-server/          # your server: captcha OCR + PDF rasterize
 ```
 
 ---
@@ -70,8 +70,8 @@ Or via local proxy if your client needs it:
 |------|---------|
 | `list_property_sources` | Lists available govt portals |
 | `get_property_dropdown_values` | **Dropdown values** (codes + labels) — district/taluka/village/survey/subdiv |
-| `fetch_goa_land_record` | Fetches Goa Form I/XIV PDF + metadata |
-| `fetch_goa_online_property_register` | REV31 search → HTML preview + optional preview PDF + map URL |
+| `fetch_goa_land_record` | Fetches Goa Form I/XIV as a PNG image the model can read |
+| `fetch_goa_online_property_register` | REV31 search → PNG preview + plot-map image + map PDF link |
 
 Use `get_property_dropdown_values` step-by-step so the LLM never guesses codes:
 
@@ -82,7 +82,7 @@ Use `get_property_dropdown_values` step-by-step so the LLM never guesses codes:
 → fetch_goa_land_record with the chosen codes
 ```
 
-Goa Online (REV31) is the same pattern but starts at `taluka` (values like `1:1` for Bardez, not DSLR 8-digit codes). Fetch returns `htmlPreview`, optional `pdfBase64` (preview PDF), and `mapUrl` when available.
+Goa Online (REV31) is the same pattern but starts at `taluka` (values like `1:1` for Bardez, not DSLR 8-digit codes). Fetch returns MCP images plus a `resource_link` to the GIS map PDF. HTML text is only included when no image is available.
 
 New fetch tools auto-register when a source is enabled in `sources/registry.ts`.
 
@@ -124,7 +124,7 @@ curl -X POST https://YOUR-WORKER.workers.dev/api/tools/call \
   }'
 ```
 
-Returns JSON with `pdfBase64`, `metadata`, and `llmContext` for analysis.
+Returns JSON with MCP image content (PNG), `metadata`, and `llmContext`.
 
 ### Dropdown values (no OCR needed)
 
@@ -182,6 +182,7 @@ uvicorn main:app --host 0.0.0.0 --port 8080
 | Endpoint | Purpose |
 |----------|---------|
 | `POST /ocr` | Captcha image → text (shared by all sources) |
+| `POST /render-pdf` | PDF bytes → PNG (Form I & XIV and map previews) |
 | `POST /extract-pdf-text` | PDF base64 → plain text for LLM |
 
 ---
@@ -226,7 +227,7 @@ LLM calls MCP tool (serverless on Worker)
     ↓
 Worker POSTs to govt site + OCR on your server
     ↓
-pdfBase64 + llmContext returned
+PNG image + llmContext returned
     ↓
 LLM analyzes ownership, survey, risks
 ```

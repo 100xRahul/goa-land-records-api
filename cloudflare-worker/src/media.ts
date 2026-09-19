@@ -89,7 +89,12 @@ export const sniffImageMime = (bytes: Uint8Array): ImageMime | undefined => {
   return undefined
 }
 
-const copyBytes = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer
+const copyBytes = (bytes: Uint8Array): ArrayBuffer => {
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+
+  return copy.buffer
+}
 
 export const extractVisualBytes = (
   bytes: Uint8Array

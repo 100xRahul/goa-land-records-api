@@ -47,7 +47,7 @@ scripts/                            # manual Playwright; leave as plain TS
 ## Architecture
 
 - New government sites: add `src/sources/<id>.ts`, register in `registry.ts`. Tools appear on MCP and REST automatically.
-- Dropdowns: `get_property_dropdown_values` cascade. Never invent codes.
+- Dropdowns: `get_property_geography` for district/taluka/village (KV-cached, sliced). Default is districts+talukas only; pass `taluka` (name or code) to list villages. Fetch tools accept names or codes. `get_property_dropdown_values` only for survey/subdiv when those are unknown. Never invent codes.
   - `goa-f114`: district → taluka → village → survey → subdiv (DSLR 8-digit codes).
   - `goa-online-property-register`: taluka → village → survey → subdiv (values like `1:1`, not DSLR codes).
 - Goa Online: enter via `DeptServices?__DocId=REV&__ServiceId=REV31` then Proceed. Direct `propertyregister` logs out.
@@ -55,13 +55,15 @@ scripts/                            # manual Playwright; leave as plain TS
 - Fetch tools return MCP visual content, not JSON-wrapped base64 for the model:
 
 ```ts
-// PDF
-{ type: "resource", resource: { mimeType: "application/pdf", blob } }
-// raster
+// raster (Form I & XIV and Property Register)
 { type: "image", mimeType, data }
+// human-openable GIS map URL — never an embedded PDF blob
+{ type: "resource_link", uri, mimeType: "application/pdf" }
 // metadata only
 structuredContent
 ```
+
+- Government PDFs (DSLR Form I & XIV, Goa Online preview/map) are rasterized via OCR `/render-pdf` before MCP. Do not attach `application/pdf` as an embedded `resource`; Cursor cannot display that type. Instruction text must match attached blocks (never say an image is attached unless a `type: "image"` block is present).
 
 - Government viewer URLs are session-bound; do not treat them as durable public links.
 - Captcha bytes never go to the LLM.
@@ -90,7 +92,7 @@ Do not convert `scripts/` to Effect.
 Always:
 
 - Keep billing out of `/mcp` until explicitly asked to wire it.
-- Prefer attaching the RoR as MCP image/PDF content.
+- Prefer attaching the RoR as MCP image content (PNG).
 
 Ask first:
 

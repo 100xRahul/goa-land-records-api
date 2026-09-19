@@ -10,3 +10,8 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 # OCR_SERVER_URL = "https://your-server.example.com/ocr"
+
+[[kv_namespaces]]
+binding = "DROPDOWN_CACHE"
+id = "00f4d8713f1943d3b4a466457f0dd2b5"
+preview_id = "dfc6112141944e598ccff1ff82f201bc"

@@ -2,7 +2,7 @@ import { Effect, Match } from "effect"
 
 import { type AppError, ValidationError } from "../errors"
 import { type FormFields } from "../form"
-import { filenameForStem, type VisualDocument } from "../media"
+import { toPngDocument } from "../render-document"
 import { fetchLandRecordPdf } from "./goa-f114"
 import { getGoaF114Options } from "./goa-f114-options"
 import { getGoaOnlineOptions } from "./goa-online-options"
@@ -20,15 +20,15 @@ const goaF114Schema: ToolInputSchema = {
   properties: {
     district: {
       type: "string",
-      description: "District code. Example: 01 = North Goa, 02 = South Goa.",
+      description: "District name or code, e.g. North Goa or 01.",
     },
     taluka: {
       type: "string",
-      description: "8-digit taluka code from the government dropdown.",
+      description: "Taluka name or official code, e.g. Ponda or 30010006.",
     },
     village: {
       type: "string",
-      description: "8-digit village code from the government dropdown.",
+      description: "Village name or official code, e.g. Durbhat.",
     },
     survey: {
       type: "string",
@@ -48,12 +48,11 @@ const goaOnlineSchema: ToolInputSchema = {
   properties: {
     taluka: {
       type: "string",
-      description:
-        "Taluka dropdown value from get_property_dropdown_values, e.g. 1:1 for Bardez (not DSLR 8-digit code).",
+      description: "Taluka name or Goa Online value, e.g. Bardez or 1:1 (not a DSLR 8-digit code).",
     },
     village: {
       type: "string",
-      description: "Village dropdown value from get_property_dropdown_values.",
+      description: "Village name or Goa Online dropdown value.",
     },
     survey: {
       type: "string",
@@ -130,12 +129,8 @@ export const fetchGoaF114 = Effect.fn("fetchGoaF114")(function* (input: {
     .replace(/[^a-zA-Z0-9._-]+/g, "_")
     .slice(0, 80)
 
-  const document: VisualDocument | null = result.document
-    ? {
-        bytes: result.document.bytes,
-        mimeType: result.document.mimeType,
-        filename: filenameForStem(`goa-ror-${slug}`, result.document.mimeType),
-      }
+  const document = result.document
+    ? yield* toPngDocument(result.document, `goa-ror-${slug}`)
     : null
 
   return {

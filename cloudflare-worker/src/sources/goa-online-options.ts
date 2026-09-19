@@ -3,6 +3,7 @@ import { Effect, Match, Schema } from "effect"
 import { parseSelectOptions } from "../aspnet"
 import { type AppError, ValidationError } from "../errors"
 import { type FormFields } from "../form"
+import { buildDropdownHint, resolveDropdownStatus } from "./dropdown-status"
 import type { FieldName, OptionsResult } from "./options-types"
 import {
   dropdownValues,
@@ -75,22 +76,6 @@ const nextField = (field: GoaOnlineFieldName): FieldName | null =>
     Match.orElse(() => null)
   )
 
-const buildHint = (field: GoaOnlineFieldName): string => {
-  const following = nextField(field)
-
-  return Match.value(following).pipe(
-    Match.when(
-      null,
-      () =>
-        "All values collected. Call fetch_goa_online_property_register with the selected codes."
-    ),
-    Match.orElse(
-      (value) =>
-        `Pick one value, then request dropdown values for "${value}" with parent updated.`
-    )
-  )
-}
-
 const loadFieldSession = Effect.fn("loadGoaOnlineFieldSession")(function* (
   field: GoaOnlineFieldName,
   parent: FormFields
@@ -117,15 +102,32 @@ export const getGoaOnlineOptions = Effect.fn("getGoaOnlineOptions")(function* (
   )
 
   const session = yield* loadFieldSession(decodedField, parent)
-  const options = parseSelectOptions(session.html, SELECT_BY_FIELD[decodedField])
+  const selectName = SELECT_BY_FIELD[decodedField]
+  const options = parseSelectOptions(session.html, selectName)
+
+  const { status, upstreamError } = resolveDropdownStatus(
+    session.html,
+    selectName,
+    options,
+    decodedField
+  )
+
+  const following = nextField(decodedField)
 
   return {
     source: "goa-online-property-register",
     field: decodedField,
-    nextField: nextField(decodedField),
+    nextField: status === "ok" ? following : null,
     parent,
     options,
-    hint: buildHint(decodedField),
+    status,
+    upstreamError,
+    hint: buildDropdownHint(
+      decodedField,
+      following,
+      status,
+      "fetch_goa_online_property_register"
+    ),
   }
 })
 

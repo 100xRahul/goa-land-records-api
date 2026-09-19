@@ -19,6 +19,7 @@ import type { Env } from "./env"
 import { errorMessage, ValidationError } from "./errors"
 import { createPropertyMcpServer } from "./mcp/server"
 import { AppConfig, appLayer } from "./services"
+import { getPropertyGeography } from "./sources/geography"
 import { listSources } from "./sources/registry"
 
 export type { Env }
@@ -112,6 +113,7 @@ const handleRequest = Effect.fn("handleRequest")(function* (
       ok: true,
       service: "property-records-gateway",
       ocrConfigured: Boolean(config.ocrServerUrl),
+      dropdownCache: Boolean(env.DROPDOWN_CACHE),
       mcp: "/mcp",
       sources: listSources().map((source) => source.id),
     })
@@ -169,6 +171,19 @@ const handleRequest = Effect.fn("handleRequest")(function* (
     return json(compactDropdownResponse(result))
   }
 
+  const geographyMatch = url.pathname.match(/^\/api\/v1\/([^/]+)\/geography$/)
+
+  if (request.method === "GET" && geographyMatch) {
+    const result = yield* getPropertyGeography(
+      geographyMatch[1],
+      url.searchParams.get("district") ?? undefined,
+      url.searchParams.get("taluka") ?? undefined,
+      url.searchParams.get("village") ?? undefined
+    )
+
+    return json(result)
+  }
+
   const sourceMatch = url.pathname.match(/^\/api\/v1\/([^/]+)\/fetch$/)
 
   if (request.method === "POST" && sourceMatch) {
@@ -189,7 +204,7 @@ const handleRequest = Effect.fn("handleRequest")(function* (
       return json(
         {
           error:
-            "No PDF or image in response. Use /api/tools/call for the multimodal JSON payload.",
+            "No image in response. Use /api/tools/call for the multimodal JSON payload.",
         },
         400
       )
@@ -221,6 +236,7 @@ const handleRequest = Effect.fn("handleRequest")(function* (
       sources: listSources().map((source) => ({
         id: source.id,
         dropdownValues: `POST /api/v1/${source.id}/options`,
+        geography: `GET /api/v1/${source.id}/geography`,
         fetch: `POST /api/v1/${source.id}/fetch`,
         toolName: source.toolName,
       })),

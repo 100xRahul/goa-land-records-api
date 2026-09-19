@@ -74,8 +74,10 @@ export type GoaOnlinePreviewDocument = {
 }
 
 const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
-  // SAFETY: fetchBytes wraps a complete ArrayBuffer from response.arrayBuffer().
-  return bytes.buffer as ArrayBuffer
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+
+  return copy.buffer
 }
 
 const assertNotLogout = Effect.fn("assertNotLogout")(function* (html: string) {

@@ -58,8 +58,10 @@ const withRuralUrban = (form: FormFields): FormFields => {
 }
 
 const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
-  // SAFETY: fetchBytes wraps a complete ArrayBuffer from response.arrayBuffer().
-  return bytes.buffer as ArrayBuffer
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+
+  return copy.buffer
 }
 
 const isRorViewerError = (html: string): boolean =>
@@ -148,8 +150,15 @@ const cascadeDropdowns = Effect.fn("goaF114CascadeDropdowns")(function* (
     [F.subdiv]: input.subdiv,
   }
 
-  for (const eventTarget of CASCADE_TARGETS) {
-    state = yield* postBack(state, eventTarget, values)
+  for (let i = 0; i < CASCADE_TARGETS.length; i += 1) {
+    const eventTarget = CASCADE_TARGETS[i]
+    const updates: FormFields = {}
+
+    for (let j = 0; j <= i; j += 1) {
+      updates[CASCADE_TARGETS[j]] = values[CASCADE_TARGETS[j]]
+    }
+
+    state = yield* postBack(state, eventTarget, updates)
   }
 
   return { state, values }
