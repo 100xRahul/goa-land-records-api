@@ -12,15 +12,30 @@ const copyExact = (bytes: Uint8Array): ArrayBuffer => {
   return copy.buffer
 }
 
-export const extractPdfFromBytes = (bytes: Uint8Array): ArrayBuffer | undefined => {
-  let start = -1
+/**
+ * Government responses are usually HTML, so this scan runs on every page body.
+ * Compare indices directly — allocating a subarray per byte turned a 56 KB
+ * response into ~56k throwaway views.
+ */
+const findPdfStart = (bytes: Uint8Array): number => {
+  const last = bytes.length - 4
 
-  for (let index = 0; index <= bytes.length - 4; index += 1) {
-    if (isPdf(bytes.subarray(index, index + 4))) {
-      start = index
-      break
+  for (let index = 0; index <= last; index += 1) {
+    if (
+      bytes[index] === 0x25 &&
+      bytes[index + 1] === 0x50 &&
+      bytes[index + 2] === 0x44 &&
+      bytes[index + 3] === 0x46
+    ) {
+      return index
     }
   }
+
+  return -1
+}
+
+export const extractPdfFromBytes = (bytes: Uint8Array): ArrayBuffer | undefined => {
+  const start = findPdfStart(bytes)
 
   if (start < 0) {
     return undefined

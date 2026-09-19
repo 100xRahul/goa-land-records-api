@@ -4,7 +4,6 @@ import {
   fromBase64,
   isImageMime,
   PDF_MIME,
-  toBase64,
   type ImageMime,
   type VisualDocument,
 } from "../media"
@@ -20,10 +19,10 @@ const MODEL_AUDIENCE: Array<"user" | "assistant"> = ["user", "assistant"]
 
 const imageBlock = (
   mimeType: ImageMime,
-  bytes: ArrayBuffer
+  data: string
 ): VisionContentBlock => ({
   type: "image",
-  data: toBase64(bytes),
+  data,
   mimeType,
   annotations: {
     audience: MODEL_AUDIENCE,
@@ -56,7 +55,8 @@ const instructionText = (
   hasMapLink: boolean,
   hasHtml: boolean,
   includeHtml: boolean,
-  htmlPreview: string | undefined
+  htmlPreview: string | undefined,
+  recordText: string | undefined
 ): string => {
   const lines = [
     `Source: ${source.name}`,
@@ -109,6 +109,17 @@ const instructionText = (
     lines.push("", htmlPreview)
   }
 
+  if (recordText) {
+    lines.push(
+      "",
+      "--- Exact text layer of the source PDF (not OCR) ---",
+      "Latin-script names, khata/survey/subdivision codes, areas and assessment figures here are exact characters from the document — quote these rather than reading them off the image.",
+      "Devanagari in this block may be garbled by the portal's font encoding; read the attached image for those, and for anything the column layout makes ambiguous.",
+      "",
+      recordText
+    )
+  }
+
   return lines.join("\n")
 }
 
@@ -123,6 +134,7 @@ export const toToolResult = (
     readonly renderedPages?: number
     readonly truncatedPages?: boolean
     readonly htmlPreview?: string
+    readonly recordText?: string
     readonly mapUrl?: string
     readonly mapDocument?: VisualDocument
     readonly extras?: FormFields
@@ -158,7 +170,8 @@ export const toToolResult = (
     hasMapLink,
     hasHtml,
     includeHtml,
-    result.htmlPreview
+    result.htmlPreview,
+    result.recordText
   )
 
   const content: Array<VisionContentBlock> = [
@@ -170,12 +183,12 @@ export const toToolResult = (
 
   for (const image of recordImages) {
     if (isImageMime(image.mimeType)) {
-      content.push(imageBlock(image.mimeType, image.bytes))
+      content.push(imageBlock(image.mimeType, image.data))
     }
   }
 
   if (mapImage && isImageMime(mapImage.mimeType)) {
-    content.push(imageBlock(mapImage.mimeType, mapImage.bytes))
+    content.push(imageBlock(mapImage.mimeType, mapImage.data))
   }
 
   if (result.mapUrl) {
@@ -200,6 +213,7 @@ export const toToolResult = (
     extras: result.extras,
     mapUrl: result.mapUrl,
     htmlPreview: includeHtml ? result.htmlPreview : undefined,
+    recordText: result.recordText,
     document: documentRef,
     pageCount: result.pageCount,
     renderedPages: result.renderedPages ?? recordPages,

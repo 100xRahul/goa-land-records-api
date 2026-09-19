@@ -5,7 +5,7 @@ import { CaptchaError, SiteError } from "../errors"
 import { type FormFields } from "../form"
 import { fetchBytes } from "../http"
 import { extractVisualBytes } from "../media"
-import { toPngDocument, toPngDocuments } from "../render-document"
+import { toPngDocument, toPngDocumentsWithText } from "../render-document"
 import {
   buildMapUrl,
   extractGoaOnlineError,
@@ -200,30 +200,35 @@ export const fetchGoaOnlinePropertyRegister = Effect.fn(
   const panelHtml = extractPanelInnerHtml(state.html, "Main_pnlAllPanels")
   const htmlPreview = stripHtmlToText(panelHtml)
 
-  const previewVisual = encRequestId
-    ? yield* fetchGoaOnlinePreviewPdf(state.cookie, encRequestId).pipe(
-        Effect.map((fetched) => fetched.document),
-        Effect.catch(() => Effect.succeed(undefined))
-      )
-    : undefined
-
   const slug = `${input.taluka}-${input.village}-${input.survey}-${input.subdiv}`
     .replace(/[^a-zA-Z0-9._-]+/g, "_")
     .slice(0, 80)
 
-  const rendered = previewVisual
-    ? yield* toPngDocuments(previewVisual, `goa-property-register-${slug}`).pipe(
-        Effect.catch(() => Effect.succeed(undefined))
-      )
-    : undefined
-
   const mapUrl = buildMapUrl(villRorId, surveyNo, subdivNo)
 
-  const mapDocument = mapUrl
-    ? yield* fetchPlotMapImage(mapUrl, `goa-plot-map-${slug}`).pipe(
+  const previewTask = encRequestId
+    ? fetchGoaOnlinePreviewPdf(state.cookie, encRequestId).pipe(
+        Effect.flatMap((fetched) =>
+          toPngDocumentsWithText(
+            fetched.document,
+            `goa-property-register-${slug}`
+          )
+        ),
         Effect.catch(() => Effect.succeed(undefined))
       )
-    : undefined
+    : Effect.succeed(undefined)
+
+  const mapTask = mapUrl
+    ? fetchPlotMapImage(mapUrl, `goa-plot-map-${slug}`).pipe(
+        Effect.catch(() => Effect.succeed(undefined))
+      )
+    : Effect.succeed(undefined)
+
+  // The register preview and the GIS plot map share no inputs — running them
+  // back to back doubled the tail of this tool for no reason.
+  const [rendered, mapDocument] = yield* Effect.all([previewTask, mapTask], {
+    concurrency: 2,
+  })
 
   const extras: FormFields = {
     encRequestId,
@@ -240,6 +245,7 @@ export const fetchGoaOnlinePropertyRegister = Effect.fn(
     truncatedPages: rendered?.truncated,
     captchaAttempts,
     htmlPreview: htmlPreview || undefined,
+    recordText: rendered?.recordText,
     mapUrl,
     mapDocument,
     extras,

@@ -166,52 +166,82 @@ const damerauLevenshtein = (left: string, right: string, limit: number): number 
   return cells[leftLen * width + rightLen] ?? limit + 1
 }
 
-export const placeMatchScore = (
-  input: string,
+/**
+ * Folding and normalising the *input* is independent of the option being
+ * compared, but the old shape redid both for every candidate — ~400 times when
+ * matching a village. Prepare once, then score against each option.
+ */
+export type PreparedPlaceQuery = {
+  readonly folded: string
+  readonly name: string
+  readonly codeLike: boolean
+  readonly editLimit: number
+}
+
+export const preparePlaceQuery = (input: string): PreparedPlaceQuery | undefined => {
+  const folded = foldPlaceText(input)
+
+  if (folded.length === 0) {
+    return undefined
+  }
+
+  const codeLike = isCodeLike(folded)
+  const name = codeLike ? "" : normalizePlaceText(input)
+
+  return {
+    folded,
+    name,
+    codeLike,
+    editLimit: maxEditDistance(name.length),
+  }
+}
+
+export const scorePreparedPlace = (
+  query: PreparedPlaceQuery,
   option: NamedPlace
 ): number | undefined => {
-  const foldedInput = foldPlaceText(input)
-
-  if (foldedInput.length === 0) {
-    return undefined
-  }
-
-  if (foldPlaceText(option.v) === foldedInput) {
+  if (foldPlaceText(option.v) === query.folded) {
     return SCORE_EXACT
   }
 
-  if (isCodeLike(foldedInput)) {
+  if (query.codeLike || query.name.length === 0) {
     return undefined
   }
 
-  const inputName = normalizePlaceText(input)
   const labelName = normalizePlaceText(option.l)
 
-  if (inputName.length === 0 || labelName.length === 0) {
+  if (labelName.length === 0) {
     return undefined
   }
 
-  if (inputName === labelName) {
+  if (query.name === labelName) {
     return SCORE_EXACT
   }
 
-  if (inputName.length >= MIN_FUZZY_LENGTH && labelName.startsWith(inputName)) {
+  if (query.name.length >= MIN_FUZZY_LENGTH && labelName.startsWith(query.name)) {
     return SCORE_PREFIX
   }
 
-  const limit = maxEditDistance(inputName.length)
-
-  if (limit === 0) {
+  if (query.editLimit === 0) {
     return undefined
   }
 
-  const distance = damerauLevenshtein(inputName, labelName, limit)
+  const distance = damerauLevenshtein(query.name, labelName, query.editLimit)
 
-  if (distance > limit) {
+  if (distance > query.editLimit) {
     return undefined
   }
 
   return SCORE_EDIT + distance
+}
+
+export const placeMatchScore = (
+  input: string,
+  option: NamedPlace
+): number | undefined => {
+  const query = preparePlaceQuery(input)
+
+  return query ? scorePreparedPlace(query, option) : undefined
 }
 
 export const isPossiblePlace = (input: string, option: NamedPlace): boolean =>
@@ -221,11 +251,16 @@ export const pickBestPlaces = (
   input: string,
   options: ReadonlyArray<NamedPlace>
 ): NamedPlace[] => {
+  const query = preparePlaceQuery(input)
   let bestScore: number | undefined
   const hits: NamedPlace[] = []
 
+  if (!query) {
+    return hits
+  }
+
   for (const option of options) {
-    const score = placeMatchScore(input, option)
+    const score = scorePreparedPlace(query, option)
 
     if (score === undefined) {
       continue

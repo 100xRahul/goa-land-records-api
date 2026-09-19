@@ -21,6 +21,7 @@ export type FetchResult = {
   readonly truncatedPages?: boolean
   readonly captchaAttempts: number
   readonly htmlPreview?: string
+  readonly recordText?: string
   readonly mapUrl?: string
   readonly mapDocument?: VisualDocument
   readonly extras?: FormFields
@@ -84,6 +85,8 @@ export type RecordStructuredContent = {
   readonly extras?: FormFields
   readonly mapUrl?: string
   readonly htmlPreview?: string
+  /** Exact text layer of the source PDF — names, codes, areas, assessment. */
+  readonly recordText?: string
   readonly document?: DocumentRef
   readonly pageCount?: number
   readonly renderedPages?: number

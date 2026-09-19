@@ -2,7 +2,7 @@ import { Effect, Match } from "effect"
 
 import { type AppError, ValidationError } from "../errors"
 import { type FormFields } from "../form"
-import { toPngDocuments } from "../render-document"
+import { toPngDocumentsWithText } from "../render-document"
 import { fetchLandRecordPdf } from "./goa-f114"
 import { getGoaF114Options } from "./goa-f114-options"
 import { getGoaOnlineOptions } from "./goa-online-options"
@@ -130,7 +130,7 @@ export const fetchGoaF114 = Effect.fn("fetchGoaF114")(function* (input: {
     .slice(0, 80)
 
   const rendered = result.document
-    ? yield* toPngDocuments(result.document, `goa-ror-${slug}`)
+    ? yield* toPngDocumentsWithText(result.document, `goa-ror-${slug}`)
     : undefined
 
   return {
@@ -141,6 +141,7 @@ export const fetchGoaF114 = Effect.fn("fetchGoaF114")(function* (input: {
     truncatedPages: rendered?.truncated,
     captchaAttempts: result.captchaAttempts,
     htmlPreview: result.htmlPreview,
+    recordText: rendered?.recordText,
     extras: result.extras,
   } satisfies FetchResult
 })

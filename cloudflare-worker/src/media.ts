@@ -25,7 +25,13 @@ export type VisualBytes = {
   readonly mimeType: VisualMime
 }
 
-export type VisualDocument = VisualBytes & {
+/**
+ * Output-side document: already base64 because that is the only shape MCP
+ * accepts. Keeping bytes here forced an encode/decode round trip per page.
+ */
+export type VisualDocument = {
+  readonly data: string
+  readonly mimeType: VisualMime
   readonly filename: string
 }
 
@@ -131,16 +137,36 @@ export const extensionForMime = (mimeType: VisualMime): string =>
 export const filenameForStem = (stem: string, mimeType: VisualMime): string =>
   `${stem}.${extensionForMime(mimeType)}`
 
+/** String.fromCharCode.apply is limited by the argument-count cap; 32 KB stays well under it. */
+const BASE64_CHUNK = 0x8000
+
 export const toBase64 = (buffer: ArrayBuffer): string => {
   const bytes = new Uint8Array(buffer)
-  let binary = ""
+  const parts: string[] = []
 
-  for (let index = 0; index < bytes.length; index += 1) {
-    binary += String.fromCharCode(bytes[index] ?? 0)
+  for (let index = 0; index < bytes.length; index += BASE64_CHUNK) {
+    parts.push(String.fromCharCode(...bytes.subarray(index, index + BASE64_CHUNK)))
   }
 
-  return btoa(binary)
+  return btoa(parts.join(""))
 }
 
-export const fromBase64 = (encoded: string): Uint8Array =>
-  Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0))
+export const fromBase64 = (encoded: string): Uint8Array => {
+  const binary = atob(encoded)
+  const bytes = new Uint8Array(binary.length)
+
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+
+  return bytes
+}
+
+/**
+ * PNG magic (89 50 4E 47 0D 0A 1A 0A) encodes to a fixed 11-character base64
+ * prefix, so a rendered page can be validated without decoding it first.
+ */
+const PNG_BASE64_PREFIX = "iVBORw0KGgo"
+
+export const isPngBase64 = (encoded: string): boolean =>
+  encoded.startsWith(PNG_BASE64_PREFIX)
