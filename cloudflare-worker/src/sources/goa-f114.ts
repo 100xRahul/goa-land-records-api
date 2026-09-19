@@ -27,7 +27,12 @@ const F = {
   viewBtn: "ctl00$ContentPlaceHolder1$btnView",
 }
 
-const CASCADE_TARGETS = [F.district, F.taluka, F.village, F.survey, F.subdiv] as const
+/**
+ * Postback targets. Subdiv is deliberately absent: no dropdown depends on it
+ * and the submit body carries every value anyway, so its postback was a round
+ * trip to the portal that changed nothing.
+ */
+const CASCADE_TARGETS = [F.district, F.taluka, F.village, F.survey] as const
 
 export interface LandRecordInput {
   district: string
