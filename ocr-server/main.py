@@ -1,13 +1,13 @@
 import base64
 import os
+import threading
 from io import BytesIO
-from typing import Annotated
+from typing import Annotated, Iterator
 
 import ddddocr
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
-from pydantic import BaseModel
 
 app = FastAPI(title="Goa Captcha OCR", version="1.0.0")
 
@@ -20,6 +20,10 @@ app.add_middleware(
 
 OCR_API_KEY = os.getenv("OCR_API_KEY", "")
 ocr = ddddocr.DdddOcr(show_ad=False)
+
+# One ONNX session shared by every request, and it is not re-entrant. Endpoints
+# now run on the threadpool, so guard it.
+_ocr_lock = threading.Lock()
 
 
 def check_api_key(api_key: str | None) -> None:
@@ -36,8 +40,10 @@ def _clean_captcha(text: str) -> str:
     return "".join(ch for ch in text if ch.isalnum())
 
 
-def _captcha_variants(image_bytes: bytes) -> list[bytes]:
-    variants = [image_bytes]
+def _captcha_variants(image_bytes: bytes) -> Iterator[bytes]:
+    """Yield lazily: the unmodified image usually wins, and the fallbacks cost
+    a LANCZOS upscale plus two PNG encodes that were previously always paid."""
+    yield image_bytes
 
     try:
         from PIL import Image, ImageOps
@@ -48,16 +54,28 @@ def _captcha_variants(image_bytes: bytes) -> list[bytes]:
             (max(1, image.width * 2), max(1, image.height * 2)),
             Image.Resampling.LANCZOS,
         )
-        inverted = ImageOps.invert(scaled)
-
-        for candidate in (scaled, inverted):
-            buffer = BytesIO()
-            candidate.save(buffer, format="PNG")
-            variants.append(buffer.getvalue())
     except Exception:
-        return variants
+        return
 
-    return variants
+    for candidate in (scaled, ImageOps.invert(scaled)):
+        buffer = BytesIO()
+        candidate.save(buffer, format="PNG")
+        yield buffer.getvalue()
+
+
+def _classify(image_bytes: bytes) -> str:
+    with _ocr_lock:
+        return ocr.classification(image_bytes)
+
+
+def _solve_captcha(image_bytes: bytes) -> dict[str, str]:
+    for variant in _captcha_variants(image_bytes):
+        cleaned = _clean_captcha(_classify(variant))
+
+        if cleaned:
+            return {"text": cleaned}
+
+    return {"text": "", "error": "Could not read captcha"}
 
 
 @app.post("/ocr")
@@ -71,71 +89,112 @@ async def ocr_captcha(
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Empty image body")
 
-    cleaned = ""
-
-    for variant in _captcha_variants(image_bytes):
-        cleaned = _clean_captcha(ocr.classification(variant))
-
-        if cleaned:
-            return {"text": cleaned}
-
-    return {"text": "", "error": "Could not read captcha"}
+    # ONNX inference and PIL work are blocking CPU. On the event loop they
+    # serialised every concurrent caller and stalled /health along with them.
+    return await run_in_threadpool(_solve_captcha, image_bytes)
 
 
-class PdfExtractRequest(BaseModel):
-    pdf_base64: str
+def _extract_text(pdf_bytes: bytes) -> dict[str, str | int]:
+    from pypdf import PdfReader
+
+    reader = PdfReader(BytesIO(pdf_bytes))
+    pages = [page.extract_text() or "" for page in reader.pages]
+
+    return {"text": "\n\n".join(pages).strip(), "page_count": len(pages)}
 
 
 @app.post("/extract-pdf-text")
 async def extract_pdf_text(
-    body: PdfExtractRequest,
+    request: Request,
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> dict[str, str | int]:
-    """Optional helper for LLM pipelines: extract text from a PDF."""
+    """Exact text layer of a record PDF — occupant, khata, survey, areas and
+    assessment as real characters rather than something read off a raster."""
     check_api_key(x_api_key)
+    pdf_bytes = await request.body()
+
+    if not pdf_bytes:
+        raise HTTPException(status_code=400, detail="Empty PDF body")
 
     try:
-        from pypdf import PdfReader
-    except ImportError:
+        from pypdf import PdfReader  # noqa: F401
+    except ImportError as exc:
         raise HTTPException(
             status_code=501,
             detail="Install pypdf to enable PDF text extraction",
-        )
+        ) from exc
 
     try:
-        pdf_bytes = base64.b64decode(body.pdf_base64)
-        reader = PdfReader(BytesIO(pdf_bytes))
-        pages = [page.extract_text() or "" for page in reader.pages]
-        text = "\n\n".join(pages).strip()
+        result = await run_in_threadpool(_extract_text, pdf_bytes)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail=f"PDF parse failed: {exc}")
+        raise HTTPException(status_code=422, detail=f"PDF parse failed: {exc}") from exc
 
-    if not text:
+    if not result["text"]:
         raise HTTPException(status_code=422, detail="No text found in PDF")
 
-    return {"text": text, "page_count": len(pages)}
+    return result
 
 
-MAX_RENDER_WIDTH = 1600
-RENDER_SCALE = 2
+# Vision models downscale to roughly this on the long edge, so rendering past
+# it buys nothing and costs render time, PNG size and upload bytes.
+TARGET_LONG_EDGE = 1600
+MIN_RENDER_SCALE = 1.0
+MAX_RENDER_SCALE = 4.0
 MAX_RENDER_PAGES = 20
 
 
-def _fit_width(image):
-    if image.width <= MAX_RENDER_WIDTH:
-        return image.convert("RGB")
+def _render_scale(page) -> float:
+    """Pick the scale that lands the long edge on target in a single pass.
 
-    ratio = MAX_RENDER_WIDTH / image.width
-    resized = image.resize(
-        (MAX_RENDER_WIDTH, max(1, int(image.height * ratio))),
-    )
-    return resized.convert("RGB")
+    The old fixed 2x under-shot on small pages and over-shot on large ones,
+    then a second resize cleaned up only the width — never the height.
+    """
+    long_edge_pt = max(page.get_width(), page.get_height())
+
+    if long_edge_pt <= 0:
+        return 2.0
+
+    scale = TARGET_LONG_EDGE / long_edge_pt
+
+    return min(MAX_RENDER_SCALE, max(MIN_RENDER_SCALE, scale))
 
 
 def _png_bytes(image) -> bytes:
     buffer = BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
+    # optimize=True is max-effort zlib and cost seconds per page on a
+    # multi-page record; these bytes are base64'd and discarded either way.
+    image.save(buffer, format="PNG", compress_level=6)
     return buffer.getvalue()
+
+
+def _render_pages(pdf_bytes: bytes) -> dict[str, object]:
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(pdf_bytes)
+
+    try:
+        page_count = len(pdf)
+
+        if page_count == 0:
+            raise ValueError("PDF has no pages")
+
+        rendered = min(page_count, MAX_RENDER_PAGES)
+        pages: list[str] = []
+
+        for index in range(rendered):
+            page = pdf[index]
+            bitmap = page.render(scale=_render_scale(page))
+            image = bitmap.to_pil().convert("RGB")
+            pages.append(base64.b64encode(_png_bytes(image)).decode("ascii"))
+    finally:
+        pdf.close()
+
+    return {
+        "pageCount": page_count,
+        "rendered": rendered,
+        "truncated": page_count > rendered,
+        "pages": pages,
+    }
 
 
 @app.post("/render-pdf")
@@ -151,7 +210,7 @@ async def render_pdf(
         raise HTTPException(status_code=400, detail="Empty PDF body")
 
     try:
-        import pypdfium2 as pdfium
+        import pypdfium2  # noqa: F401
     except ImportError as exc:
         raise HTTPException(
             status_code=501,
@@ -159,34 +218,11 @@ async def render_pdf(
         ) from exc
 
     try:
-        pdf = pdfium.PdfDocument(pdf_bytes)
-
-        try:
-            page_count = len(pdf)
-
-            if page_count == 0:
-                raise HTTPException(status_code=422, detail="PDF has no pages")
-
-            rendered = min(page_count, MAX_RENDER_PAGES)
-            pages: list[str] = []
-
-            for index in range(rendered):
-                page = pdf[index]
-                bitmap = page.render(scale=RENDER_SCALE)
-                pages.append(base64.b64encode(_png_bytes(_fit_width(bitmap.to_pil()))).decode("ascii"))
-        finally:
-            pdf.close()
-    except HTTPException:
-        raise
+        # pdfium rasterising and PNG encoding are blocking CPU; keep them off
+        # the event loop so two callers actually overlap.
+        return await run_in_threadpool(_render_pages, pdf_bytes)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"PDF render failed: {exc}") from exc
-
-    return {
-        "pageCount": page_count,
-        "rendered": rendered,
-        "truncated": page_count > rendered,
-        "pages": pages,
-    }
 
 
 @app.get("/")
