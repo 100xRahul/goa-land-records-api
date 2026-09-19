@@ -4,3 +4,4 @@ ddddocr
 pypdf
 pypdfium2
 pydantic
+pillow
