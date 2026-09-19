@@ -70,7 +70,7 @@ Or via local proxy if your client needs it:
 |------|---------|
 | `list_property_sources` | Lists available govt portals |
 | `get_property_dropdown_values` | **Dropdown values** (codes + labels) — district/taluka/village/survey/subdiv |
-| `fetch_goa_land_record` | Fetches Goa Form I/XIV as a PNG image the model can read |
+| `fetch_goa_land_record` | Fetches Goa Form I/XIV as page images, plus the PDF's exact text layer |
 | `fetch_goa_online_property_register` | REV31 search → PNG preview + plot-map image + map PDF link |
 
 Use `get_property_dropdown_values` step-by-step so the LLM never guesses codes:
@@ -182,8 +182,10 @@ uvicorn main:app --host 0.0.0.0 --port 8080
 | Endpoint | Purpose |
 |----------|---------|
 | `POST /ocr` | Captcha image → text (shared by all sources) |
-| `POST /render-pdf` | PDF bytes → PNG (Form I & XIV and map previews) |
-| `POST /extract-pdf-text` | PDF base64 → plain text for LLM |
+| `POST /render-pdf` | PDF bytes → one base64 PNG per page |
+| `POST /extract-pdf-text` | PDF bytes → exact text layer (names, khata, survey, areas) |
+
+All three take raw bytes and run off the event loop, so concurrent callers overlap instead of queuing.
 
 ---
 
@@ -200,6 +202,16 @@ npm run deploy
 ```
 
 MCP is live at: `https://YOUR-WORKER.workers.dev/mcp`
+
+### Warm the dropdown cache
+
+A nightly cron crawls both portals so no user ever waits on a cold cache. After
+the first deploy, prime it immediately:
+
+```bash
+curl -X POST https://YOUR-WORKER.workers.dev/admin/warm-geography \
+  -H "X-API-Key: your-key"
+```
 
 ---
 

@@ -48,6 +48,9 @@ scripts/                            # manual Playwright; leave as plain TS
 
 - New government sites: add `src/sources/<id>.ts`, register in `registry.ts`. Tools appear on MCP and REST automatically.
 - Dropdowns: `get_property_geography` for district/taluka/village (KV-cached, sliced). Default is districts+talukas only; pass `taluka` (name or code) to list villages. Fetch tools accept names or codes. `get_property_dropdown_values` only for survey/subdiv when those are unknown. Never invent codes.
+- Caching: every dropdown level is KV-cached, survey/subdiv included (24h; places 7d). Keys normalise case and whitespace, and a per-isolate memo sits in front of KV so repeat calls in one isolate skip the round trip and the schema decode. `get_property_dropdown_values` resolves place names in `parent` to codes and backfills `district` for goa-f114.
+- Geography is crawled with one ASP.NET session per branch (`crawlGoaF114Geography`, `crawlGoaOnlineGeography`), not by re-entering the per-field path per node. One crawl seeds both the tree blob and every per-field dropdown entry. Keep it that way — the per-field entry point re-cascades from the top and turns a crawl into ~40 serial round trips.
+- A nightly cron (`scheduled` in `index.ts`) warms both trees so no caller pays for a cold crawl. `POST /admin/warm-geography` does the same on demand.
 - Place names: exact official code or exact normalized label first (trim, lowercase, accents/punctuation stripped). Then a unique prefix of length ≥ 4. Then Damerau–Levenshtein on labels only (1 edit if the name is 4–9 characters, 2 if longer). Official codes are never fuzzy. If two places are equally close, fail and ask for the official code. No regex matching, no Fuse.js, no guessed aliases.
   - `goa-f114`: district → taluka → village → survey → subdiv (DSLR 8-digit codes).
   - `goa-online-property-register`: taluka → village → survey → subdiv (values like `1:1`, not DSLR codes).
@@ -65,7 +68,10 @@ structuredContent
 ```
 
 - Government PDFs (DSLR Form I & XIV, Goa Online preview/map) are rasterized via OCR `/render-pdf` before MCP. Each PDF page becomes its own MCP `type: "image"` (up to 20 pages). Do not stack pages into one tall PNG and do not attach `application/pdf` as an embedded `resource`. If the PDF is longer, say so in the text. Instruction text must match attached blocks.
-- Never persist fetched records. PDF/PNG/captcha bytes stay in request memory on the Worker and OCR box, then drop when the response is sent. KV is only for geography dropdown names/codes. Do not write records to disk, R2, or logs.
+- Pages stay base64 from `/render-pdf` all the way to the image block — `RenderedPdf.pages` and `VisualDocument.data` are base64 strings. Do not decode them to bytes and re-encode; validate PNGs with `isPngBase64` instead. Both OCR endpoints take raw bytes, never JSON-wrapped base64.
+- `/render-pdf` and `/extract-pdf-text` run concurrently (`toPngDocumentsWithText`). The DSLR PDF has a real text layer — exact occupant, khata, survey, areas and assessment — surfaced as `structuredContent.recordText` and appended to the instruction text. Devanagari in it is garbled by the portal's font encoding, so the image stays the source of truth for those. Text extraction is best-effort and never fails a fetch.
+- Never persist fetched records. PDF/PNG/captcha bytes stay in request memory on the Worker and OCR box, then drop when the response is sent. KV and the in-isolate memo hold only dropdown names/codes. Do not write records to disk, R2, or logs.
+- `fetchBytes` carries a timeout and retries transient failures (network, 429, 5xx) with backoff. Pass `retry: false` where a repeat is worthless — a captcha solve, for instance. `.text` is a lazy getter, so binary paths must not touch it.
 
 - Government viewer URLs are session-bound; do not treat them as durable public links.
 - Captcha bytes never go to the LLM.
