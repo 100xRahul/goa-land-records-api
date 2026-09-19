@@ -1,14 +1,24 @@
 import { Effect, Match, Schema } from "effect"
 
-import { getPropertyDropdownValues } from "../api/options"
 import { SourceId } from "../api/schemas"
-import { DropdownCache, geographyCacheKey } from "../cache/dropdown-cache"
+import {
+  DropdownCache,
+  dropdownCacheKey,
+  geographyCacheKey,
+} from "../cache/dropdown-cache"
+import { createIsolateCache } from "../cache/isolate-cache"
 import { type AppError, NotFoundError, ValidationError } from "../errors"
+import type { FormFields } from "../form"
+import { buildDropdownHint } from "./dropdown-status"
+import { crawlGoaF114Geography } from "./goa-f114-options"
+import { crawlGoaOnlineGeography } from "./goa-online-options"
+import type { FieldName, FieldOption } from "./options-types"
 import {
   hasPlaceText,
   isPossiblePlace,
   pickPlace,
-  placeMatchScore,
+  preparePlaceQuery,
+  scorePreparedPlace,
 } from "./place-name"
 import { getSource } from "./registry"
 
@@ -66,133 +76,102 @@ export type GeographyResult = {
 const GEOGRAPHY_HINT =
   "Pass taluka (name or official code) to list villages. Fetch tools accept names or codes. Use get_property_dropdown_values only for survey and subdiv."
 
-const loadOptions = Effect.fn("geographyLoadOptions")(function* (
-  sourceId: string,
-  field: "district" | "taluka" | "village",
-  parent: Record<string, string>
-) {
-  const result = yield* getPropertyDropdownValues(sourceId, field, parent)
-
-  if (result.status !== "ok") {
-    return { ok: false as const, error: result.upstreamError ?? result.hint }
-  }
-
-  return { ok: true as const, options: result.options }
-})
-
 const buildF114Tree = Effect.fn("buildF114Geography")(function* () {
-  const districtsLive = yield* loadOptions("goa-f114", "district", {})
-
-  if (!districtsLive.ok) {
-    return {
-      source: "goa-f114",
-      status: "partial" as const,
-      cached: false,
-      hint: districtsLive.error,
-    } satisfies GeographyResult
-  }
-
-  const districts: Array<typeof GeographyDistrict.Type> = []
-  let partial = false
-
-  for (const district of districtsLive.options) {
-    const talukasLive = yield* loadOptions("goa-f114", "taluka", {
-      district: district.value,
-    })
-
-    if (!talukasLive.ok) {
-      partial = true
-      continue
-    }
-
-    const talukas: Array<typeof GeographyTaluka.Type> = []
-
-    for (const taluka of talukasLive.options) {
-      const villagesLive = yield* loadOptions("goa-f114", "village", {
-        district: district.value,
-        taluka: taluka.value,
-      })
-
-      if (!villagesLive.ok) {
-        partial = true
-        continue
-      }
-
-      talukas.push({
-        v: taluka.value,
-        l: taluka.label,
-        villages: villagesLive.options.map((option) => ({
-          v: option.value,
-          l: option.label,
-        })),
-      })
-    }
-
-    districts.push({
-      v: district.value,
-      l: district.label,
-      talukas,
-    })
-  }
+  const crawled = yield* crawlGoaF114Geography()
 
   return {
     source: "goa-f114",
-    status: partial ? ("partial" as const) : ("ok" as const),
+    status: crawled.partial ? ("partial" as const) : ("ok" as const),
     cached: false,
     hint: GEOGRAPHY_HINT,
-    districts,
+    districts: crawled.districts,
   } satisfies GeographyResult
 })
 
 const buildOnlineTree = Effect.fn("buildOnlineGeography")(function* () {
-  const talukasLive = yield* loadOptions(
-    "goa-online-property-register",
-    "taluka",
-    {}
-  )
-
-  if (!talukasLive.ok) {
-    return {
-      source: "goa-online-property-register",
-      status: "partial" as const,
-      cached: false,
-      hint: talukasLive.error,
-    } satisfies GeographyResult
-  }
-
-  const talukas: Array<typeof GeographyTaluka.Type> = []
-  let partial = false
-
-  for (const taluka of talukasLive.options) {
-    const villagesLive = yield* loadOptions(
-      "goa-online-property-register",
-      "village",
-      { taluka: taluka.value }
-    )
-
-    if (!villagesLive.ok) {
-      partial = true
-      continue
-    }
-
-    talukas.push({
-      v: taluka.value,
-      l: taluka.label,
-      villages: villagesLive.options.map((option) => ({
-        v: option.value,
-        l: option.label,
-      })),
-    })
-  }
+  const crawled = yield* crawlGoaOnlineGeography()
 
   return {
     source: "goa-online-property-register",
-    status: partial ? ("partial" as const) : ("ok" as const),
+    status: crawled.partial ? ("partial" as const) : ("ok" as const),
     cached: false,
     hint: GEOGRAPHY_HINT,
-    talukas,
+    talukas: crawled.talukas,
   } satisfies GeographyResult
 })
+
+type DropdownSeed = {
+  readonly field: FieldName
+  readonly nextField: FieldName | null
+  readonly parent: Record<string, string>
+  readonly options: ReadonlyArray<FieldOption>
+}
+
+const toOptions = (
+  places: ReadonlyArray<{ readonly v: string; readonly l: string }>
+): ReadonlyArray<FieldOption> =>
+  places.map((place) => ({ value: place.v, label: place.l }))
+
+/**
+ * The tree and the per-field dropdown entries used to be filled independently,
+ * so a warm tree did nothing for get_property_dropdown_values. One crawl now
+ * seeds both.
+ */
+const dropdownSeeds = (result: GeographyResult): ReadonlyArray<DropdownSeed> => {
+  const seeds: DropdownSeed[] = []
+
+  if (result.districts) {
+    seeds.push({
+      field: "district",
+      nextField: "taluka",
+      parent: {},
+      options: toOptions(result.districts),
+    })
+
+    for (const district of result.districts) {
+      seeds.push({
+        field: "taluka",
+        nextField: "village",
+        parent: { district: district.v },
+        options: toOptions(district.talukas),
+      })
+
+      for (const taluka of district.talukas) {
+        seeds.push({
+          field: "village",
+          nextField: "survey",
+          parent: { district: district.v, taluka: taluka.v },
+          options: toOptions(taluka.villages ?? []),
+        })
+      }
+    }
+  }
+
+  if (result.talukas) {
+    seeds.push({
+      field: "taluka",
+      nextField: "village",
+      parent: {},
+      options: toOptions(result.talukas),
+    })
+
+    for (const taluka of result.talukas) {
+      seeds.push({
+        field: "village",
+        nextField: "survey",
+        parent: { taluka: taluka.v },
+        options: toOptions(taluka.villages ?? []),
+      })
+    }
+  }
+
+  return seeds
+}
+
+const fetchToolFor = (sourceId: string): string =>
+  sourceId === "goa-f114"
+    ? "fetch_goa_land_record"
+    : "fetch_goa_online_property_register"
 
 const persistGeography = Effect.fn("persistGeography")(function* (
   result: GeographyResult
@@ -212,13 +191,59 @@ const persistGeography = Effect.fn("persistGeography")(function* (
   }
 
   yield* cache.putText(geographyCacheKey(result.source), JSON.stringify(stored))
+
+  const seeds = dropdownSeeds(result)
+
+  yield* Effect.forEach(
+    seeds,
+    (seed) => {
+      const key = dropdownCacheKey(result.source, seed.field, seed.parent)
+
+      if (!key || seed.options.length === 0) {
+        return Effect.void
+      }
+
+      return cache.putDropdown(key, {
+        source: result.source,
+        field: seed.field,
+        nextField: seed.nextField,
+        parent: seed.parent,
+        options: seed.options,
+        status: "ok",
+        hint: buildDropdownHint(
+          seed.field,
+          seed.nextField,
+          "ok",
+          fetchToolFor(result.source)
+        ),
+      })
+    },
+    { concurrency: 8, discard: true }
+  )
 })
+
+const decodeCachedGeography = Schema.decodeUnknownEffect(CachedGeography)
+
+/** Long enough to cover a burst of tool calls, short enough to pick up a cron refresh. */
+const GEOGRAPHY_ISOLATE_TTL_MS = 10 * 60 * 1000
+
+const geographyMemo = createIsolateCache<GeographyResult>(
+  GEOGRAPHY_ISOLATE_TTL_MS,
+  4
+)
 
 const readCachedGeography = Effect.fn("readCachedGeography")(function* (
   sourceId: string
 ) {
+  const memoKey = geographyCacheKey(sourceId)
+  const memo = geographyMemo.get(memoKey)
+
+  if (memo) {
+    return memo
+  }
+
   const cache = yield* DropdownCache
-  const text = yield* cache.getText(geographyCacheKey(sourceId))
+  const text = yield* cache.getText(memoKey)
 
   if (!text) {
     return null
@@ -233,7 +258,7 @@ const readCachedGeography = Effect.fn("readCachedGeography")(function* (
     return null
   }
 
-  const decoded = yield* Schema.decodeUnknownEffect(CachedGeography)(parsed).pipe(
+  const decoded = yield* decodeCachedGeography(parsed).pipe(
     Effect.catch(() => Effect.succeed(null))
   )
 
@@ -241,26 +266,22 @@ const readCachedGeography = Effect.fn("readCachedGeography")(function* (
     return null
   }
 
-  const result: GeographyResult = {
+  const base: GeographyResult = {
     source: decoded.source,
     status: "ok",
     cached: true,
     hint: decoded.hint,
   }
 
-  if (decoded.districts) {
-    return {
-      ...result,
-      districts: decoded.districts,
-    } satisfies GeographyResult
-  }
+  const result: GeographyResult = decoded.districts
+    ? { ...base, districts: decoded.districts }
+    : decoded.talukas
+      ? { ...base, talukas: decoded.talukas }
+      : base
 
-  if (decoded.talukas) {
-    return {
-      ...result,
-      talukas: decoded.talukas,
-    } satisfies GeographyResult
-  }
+  // Every fetch resolves a place name, so without this each one re-parsed and
+  // re-decoded the whole tree.
+  geographyMemo.set(memoKey, result)
 
   return result
 })
@@ -288,6 +309,7 @@ const sliceF114Village = Effect.fn("sliceF114Village")(function* (
   villageInput: string
 ) {
   const districts = tree.districts ?? []
+  const villageQuery = preparePlaceQuery(villageInput)
   let bestScore: number | undefined
 
   const hits: Array<{
@@ -295,6 +317,12 @@ const sliceF114Village = Effect.fn("sliceF114Village")(function* (
     taluka: GeographyTalukaView
     village: GeographyVillage
   }> = []
+
+  if (!villageQuery) {
+    return yield* new ValidationError({
+      message: `Unknown village "${villageInput}". Pass taluka to list villages.`,
+    })
+  }
 
   for (const district of districts) {
     if (hasPlaceText(districtInput) && !isPossiblePlace(districtInput, district)) {
@@ -307,7 +335,7 @@ const sliceF114Village = Effect.fn("sliceF114Village")(function* (
       }
 
       for (const village of villagesOf(taluka)) {
-        const score = placeMatchScore(villageInput, village)
+        const score = scorePreparedPlace(villageQuery, village)
 
         if (score === undefined) {
           continue
@@ -374,6 +402,7 @@ const sliceF114Taluka = Effect.fn("sliceF114Taluka")(function* (
   talukaInput: string
 ) {
   const districts = tree.districts ?? []
+  const talukaQuery = preparePlaceQuery(talukaInput)
   let bestScore: number | undefined
 
   const hits: Array<{
@@ -381,13 +410,19 @@ const sliceF114Taluka = Effect.fn("sliceF114Taluka")(function* (
     taluka: GeographyTalukaView
   }> = []
 
+  if (!talukaQuery) {
+    return yield* new ValidationError({
+      message: `Unknown taluka "${talukaInput}". Call get_property_geography without taluka to list talukas.`,
+    })
+  }
+
   for (const district of districts) {
     if (hasPlaceText(districtInput) && !isPossiblePlace(districtInput, district)) {
       continue
     }
 
     for (const taluka of district.talukas) {
-      const score = placeMatchScore(talukaInput, taluka)
+      const score = scorePreparedPlace(talukaQuery, taluka)
 
       if (score === undefined) {
         continue
@@ -521,6 +556,7 @@ const sliceOnlineVillage = Effect.fn("sliceOnlineVillage")(function* (
   villageInput: string
 ) {
   const talukas = tree.talukas ?? []
+  const villageQuery = preparePlaceQuery(villageInput)
   let bestScore: number | undefined
 
   const hits: Array<{
@@ -528,13 +564,19 @@ const sliceOnlineVillage = Effect.fn("sliceOnlineVillage")(function* (
     village: GeographyVillage
   }> = []
 
+  if (!villageQuery) {
+    return yield* new ValidationError({
+      message: `Unknown village "${villageInput}". Pass taluka to list villages.`,
+    })
+  }
+
   for (const taluka of talukas) {
     if (hasPlaceText(talukaInput) && !isPossiblePlace(talukaInput, taluka)) {
       continue
     }
 
     for (const village of villagesOf(taluka)) {
-      const score = placeMatchScore(villageInput, village)
+      const score = scorePreparedPlace(villageQuery, village)
 
       if (score === undefined) {
         continue
@@ -647,16 +689,10 @@ const sliceOnline = Effect.fn("sliceOnlineGeography")(function* (
   } satisfies GeographyResult
 })
 
-const loadGeographyTree = Effect.fn("loadGeographyTree")(function* (
+const buildGeographyTree = (
   sourceId: string
-): Effect.fn.Return<GeographyResult, AppError, DropdownCache> {
-  const cached = yield* readCachedGeography(sourceId)
-
-  if (cached) {
-    return cached
-  }
-
-  const live = yield* Match.value(sourceId).pipe(
+): Effect.Effect<GeographyResult, AppError, never> =>
+  Match.value(sourceId).pipe(
     Match.when("goa-f114", () => buildF114Tree()),
     Match.when("goa-online-property-register", () => buildOnlineTree()),
     Match.orElse(() =>
@@ -667,6 +703,56 @@ const loadGeographyTree = Effect.fn("loadGeographyTree")(function* (
       )
     )
   )
+
+/**
+ * Crawl a source and write it to KV regardless of what is already cached.
+ * Run from the cron so no caller ever pays for a cold tree.
+ */
+export const refreshGeography = Effect.fn("refreshGeography")(function* (
+  sourceId: string
+): Effect.fn.Return<GeographyResult, AppError, DropdownCache> {
+  const live = yield* buildGeographyTree(sourceId)
+
+  yield* persistGeography(live)
+
+  return live
+})
+
+export const refreshAllGeography = Effect.fn("refreshAllGeography")(
+  function* (): Effect.fn.Return<
+    ReadonlyArray<{ source: string; status: string; ok: boolean }>,
+    never,
+    DropdownCache
+  > {
+    const sources = ["goa-f114", "goa-online-property-register"]
+
+    // Sequential on purpose: two different government portals, but the crawls
+    // are already internally concurrent and there is no deadline here.
+    return yield* Effect.forEach(sources, (source) =>
+      refreshGeography(source).pipe(
+        Effect.map((result) => ({
+          source,
+          status: result.status,
+          ok: result.status === "ok",
+        })),
+        Effect.catch((error) =>
+          Effect.succeed({ source, status: error.message, ok: false })
+        )
+      )
+    )
+  }
+)
+
+const loadGeographyTree = Effect.fn("loadGeographyTree")(function* (
+  sourceId: string
+): Effect.fn.Return<GeographyResult, AppError, DropdownCache> {
+  const cached = yield* readCachedGeography(sourceId)
+
+  if (cached) {
+    return cached
+  }
+
+  const live = yield* buildGeographyTree(sourceId)
 
   yield* persistGeography(live)
 
@@ -765,6 +851,149 @@ export const resolveOnlinePlace = Effect.fn("resolveOnlinePlace")(function* (
     village: village.v,
   }
 })
+
+const F114_PLACE_FIELDS = ["district", "taluka", "village"] as const
+
+const ONLINE_PLACE_FIELDS = ["taluka", "village"] as const
+
+const flattenTalukas = (
+  districts: ReadonlyArray<GeographyDistrictView>
+): Array<{ district: GeographyDistrictView; taluka: GeographyTalukaView }> => {
+  const out: Array<{
+    district: GeographyDistrictView
+    taluka: GeographyTalukaView
+  }> = []
+
+  for (const district of districts) {
+    for (const taluka of district.talukas) {
+      out.push({ district, taluka })
+    }
+  }
+
+  return out
+}
+
+const resolveF114Parent = Effect.fn("resolveF114Parent")(function* (
+  tree: GeographyResult,
+  parent: FormFields
+) {
+  const districts = tree.districts ?? []
+  const resolved: FormFields = { ...parent }
+
+  let districtNode: GeographyDistrictView | undefined
+
+  if (hasPlaceText(parent.district)) {
+    const hit = yield* pickPlace(parent.district, districts, "district")
+    districtNode = districts.find((item) => item.v === hit.v)
+    resolved.district = hit.v
+  }
+
+  if (hasPlaceText(parent.taluka)) {
+    if (districtNode) {
+      const hit = yield* pickPlace(parent.taluka, districtNode.talukas, "taluka")
+      resolved.taluka = hit.v
+    } else {
+      // Taluka names are unique across Goa, so a caller can skip the district
+      // and we can fill it in for them — the DSLR cascade needs it.
+      const pairs = flattenTalukas(districts)
+
+      const hit = yield* pickPlace(
+        parent.taluka,
+        pairs.map((pair) => pair.taluka),
+        "taluka"
+      )
+
+      const pair = pairs.find((item) => item.taluka.v === hit.v)
+      districtNode = pair?.district
+      resolved.taluka = hit.v
+
+      if (pair) {
+        resolved.district = pair.district.v
+      }
+    }
+  }
+
+  if (hasPlaceText(parent.village)) {
+    const talukaNode = districtNode?.talukas.find(
+      (item) => item.v === resolved.taluka
+    )
+
+    if (talukaNode) {
+      const hit = yield* pickPlace(
+        parent.village,
+        villagesOf(talukaNode),
+        "village"
+      )
+
+      resolved.village = hit.v
+    }
+  }
+
+  return resolved
+})
+
+const resolveOnlineParent = Effect.fn("resolveOnlineParent")(function* (
+  tree: GeographyResult,
+  parent: FormFields
+) {
+  const talukas = tree.talukas ?? []
+  const resolved: FormFields = { ...parent }
+
+  let talukaNode: GeographyTalukaView | undefined
+
+  if (hasPlaceText(parent.taluka)) {
+    const hit = yield* pickPlace(parent.taluka, talukas, "taluka")
+    talukaNode = talukas.find((item) => item.v === hit.v)
+    resolved.taluka = hit.v
+  }
+
+  if (hasPlaceText(parent.village) && talukaNode) {
+    const hit = yield* pickPlace(parent.village, villagesOf(talukaNode), "village")
+    resolved.village = hit.v
+  }
+
+  return resolved
+})
+
+/**
+ * Fetch tools already accepted "Ponda"; the dropdown tool did not, and posted
+ * the name straight into the portal's select, so the caller got an opaque
+ * upstream error instead of an answer. Resolve place parents the same way
+ * everywhere. Survey and subdiv are passed through untouched.
+ */
+export const resolveDropdownParent = Effect.fn("resolveDropdownParent")(
+  function* (
+    sourceId: string,
+    parent: FormFields
+  ): Effect.fn.Return<FormFields, AppError, DropdownCache> {
+    const fields =
+      sourceId === "goa-f114" ? F114_PLACE_FIELDS : ONLINE_PLACE_FIELDS
+
+    const needsWork = fields.some((field) => hasPlaceText(parent[field]))
+
+    if (!needsWork) {
+      return parent
+    }
+
+    const tree = yield* loadGeographyTree(sourceId).pipe(
+      Effect.catch(() => Effect.succeed(undefined))
+    )
+
+    // Portal unreachable: fall back to treating the input as codes, which is
+    // exactly what happened before.
+    if (!tree || tree.status !== "ok") {
+      return parent
+    }
+
+    return yield* Match.value(sourceId).pipe(
+      Match.when("goa-f114", () => resolveF114Parent(tree, parent)),
+      Match.when("goa-online-property-register", () =>
+        resolveOnlineParent(tree, parent)
+      ),
+      Match.orElse(() => Effect.succeed(parent))
+    )
+  }
+)
 
 export const getPropertyGeography = Effect.fn("getPropertyGeography")(function* (
   sourceId: string,

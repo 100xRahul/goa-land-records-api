@@ -185,4 +185,107 @@ export const getGoaF114Options = Effect.fn("getGoaF114Options")(function* (
   } satisfies OptionsResult
 })
 
+export type CrawledTaluka = {
+  readonly v: string
+  readonly l: string
+  readonly villages: ReadonlyArray<{ readonly v: string; readonly l: string }>
+}
+
+export type CrawledDistrict = {
+  readonly v: string
+  readonly l: string
+  readonly talukas: ReadonlyArray<CrawledTaluka>
+}
+
+export type CrawledF114 = {
+  readonly districts: ReadonlyArray<CrawledDistrict>
+  readonly partial: boolean
+}
+
+/** Two districts in Goa; one ASP.NET session each, walked concurrently. */
+const DISTRICT_CONCURRENCY = 2
+
+/**
+ * Walk district -> taluka -> village inside a single session per district.
+ *
+ * The per-field entry point re-opens the form and re-cascades from the top on
+ * every call, so building the whole tree through it cost ~41 serial round
+ * trips (one GET + two POSTs for each of twelve talukas, plus the districts).
+ * Threading one session down a branch makes it one POST per taluka.
+ */
+const crawlDistrict = Effect.fn("goaF114CrawlDistrict")(function* (
+  district: { readonly value: string; readonly label: string }
+) {
+  let state = yield* loadForm("")
+  let partial = false
+
+  state = yield* sitePost(
+    state.cookie,
+    buildPostBody(state.form, { [F.district]: district.value }, F.district)
+  )
+
+  const talukas = parseSelectOptions(state.html, F.taluka)
+  const collected: CrawledTaluka[] = []
+
+  for (const taluka of talukas) {
+    const next = yield* sitePost(
+      state.cookie,
+      buildPostBody(
+        state.form,
+        { [F.district]: district.value, [F.taluka]: taluka.value },
+        F.taluka
+      )
+    ).pipe(Effect.catch(() => Effect.succeed(undefined)))
+
+    if (!next) {
+      partial = true
+      continue
+    }
+
+    state = next
+
+    collected.push({
+      v: taluka.value,
+      l: taluka.label,
+      villages: parseSelectOptions(state.html, F.village).map((option) => ({
+        v: option.value,
+        l: option.label,
+      })),
+    })
+  }
+
+  return {
+    district: {
+      v: district.value,
+      l: district.label,
+      talukas: collected,
+    } satisfies CrawledDistrict,
+    partial,
+  }
+})
+
+export const crawlGoaF114Geography = Effect.fn("crawlGoaF114Geography")(
+  function* (): Effect.fn.Return<CrawledF114, AppError> {
+    const root = yield* loadForm("")
+    const districts = parseSelectOptions(root.html, F.district)
+
+    if (districts.length === 0) {
+      return yield* new ValidationError({
+        message: "District list was empty — the portal may be down.",
+      })
+    }
+
+    const branches = yield* Effect.forEach(
+      districts,
+      (district) => crawlDistrict(district),
+      { concurrency: DISTRICT_CONCURRENCY }
+    )
+
+    return {
+      districts: branches.map((branch) => branch.district),
+      partial: branches.some((branch) => branch.partial),
+    } satisfies CrawledF114
+  }
+)
+
 export const GOA_F114_FIELDS: FieldName[] = [...FIELD_ORDER]

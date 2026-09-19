@@ -4,6 +4,7 @@ import { DropdownCache, dropdownCacheKey } from "../cache/dropdown-cache"
 import { type AppError, NotFoundError, ValidationError } from "../errors"
 import { type FormFields } from "../form"
 import type { FieldName, OptionsResult } from "../sources/options-types"
+import { resolveDropdownParent } from "../sources/geography"
 import { dropdownValuesForSource, getSource } from "../sources/registry"
 import { SourceId } from "./schemas"
 
@@ -79,7 +80,8 @@ export const getPropertyDropdownValues = Effect.fn("getPropertyDropdownValues")(
     )
 
     const cache = yield* DropdownCache
-    const cacheKey = dropdownCacheKey(sourceId, decodedField, parent)
+    const resolved = yield* resolveDropdownParent(sourceId, parent)
+    const cacheKey = dropdownCacheKey(sourceId, decodedField, resolved)
 
     if (cacheKey) {
       const hit = yield* cache.getDropdown(cacheKey)
@@ -89,7 +91,7 @@ export const getPropertyDropdownValues = Effect.fn("getPropertyDropdownValues")(
       }
     }
 
-    const live = yield* dropdownValuesForSource(sourceId, decodedField, parent)
+    const live = yield* dropdownValuesForSource(sourceId, decodedField, resolved)
 
     if (cacheKey) {
       yield* cache.putDropdown(cacheKey, live)

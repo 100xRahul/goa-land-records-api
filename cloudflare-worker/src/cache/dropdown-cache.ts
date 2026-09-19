@@ -2,8 +2,32 @@ import { Context, Effect, Layer, Match, Schema } from "effect"
 
 import type { FormFields } from "../form"
 import type { FieldName, OptionsResult } from "../sources/options-types"
+import { createIsolateCache } from "./isolate-cache"
 
-const TTL_SECONDS = 60 * 60 * 24 * 7
+/** Districts, talukas and villages are effectively fixed. */
+const PLACE_TTL_SECONDS = 60 * 60 * 24 * 7
+
+/**
+ * Survey and subdivision lists move only when land is actually subdivided, but
+ * they are the ones a caller reaches for most, so keep them fresher.
+ */
+const PARCEL_TTL_SECONDS = 60 * 60 * 24
+
+/**
+ * KV defaults to a 60s edge cache. These values change on the order of days,
+ * so let a colo keep them far longer than that.
+ */
+const EDGE_CACHE_TTL_SECONDS = 60 * 60 * 6
+
+const ISOLATE_TTL_MS = 10 * 60 * 1000
+
+/** Goa has two districts and twelve talukas; this is slack for both sources. */
+const ISOLATE_MAX_ENTRIES = 64
+
+const dropdownMemo = createIsolateCache<OptionsResult>(
+  ISOLATE_TTL_MS,
+  ISOLATE_MAX_ENTRIES
+)
 
 const FieldNameSchema = Schema.Literals([
   "district",
@@ -40,6 +64,11 @@ const ancestorKeys = (
         Match.when("district", () => [] as const),
         Match.when("taluka", () => ["district"] as const),
         Match.when("village", () => ["district", "taluka"] as const),
+        Match.when("survey", () => ["district", "taluka", "village"] as const),
+        Match.when(
+          "subdiv",
+          () => ["district", "taluka", "village", "survey"] as const
+        ),
         Match.orElse(() => null)
       )
     ),
@@ -47,11 +76,18 @@ const ancestorKeys = (
       Match.value(field).pipe(
         Match.when("taluka", () => [] as const),
         Match.when("village", () => ["taluka"] as const),
+        Match.when("survey", () => ["taluka", "village"] as const),
+        Match.when("subdiv", () => ["taluka", "village", "survey"] as const),
         Match.orElse(() => null)
       )
     ),
     Match.orElse(() => null)
   )
+
+export const ttlSecondsForField = (field: FieldName): number =>
+  field === "survey" || field === "subdiv"
+    ? PARCEL_TTL_SECONDS
+    : PLACE_TTL_SECONDS
 
 export const dropdownCacheKey = (
   sourceId: string,
@@ -73,7 +109,7 @@ export const dropdownCacheKey = (
       return null
     }
 
-    parts.push(`${key}=${value}`)
+    parts.push(`${key}=${value.trim().toLowerCase()}`)
   }
 
   const suffix = parts.length === 0 ? "_" : parts.join("&")
@@ -114,6 +150,8 @@ const fromCached = (cached: CachedDropdown): OptionsResult => ({
   cached: true,
 })
 
+const decodeCachedDropdown = Schema.decodeUnknownEffect(CachedDropdown)
+
 const readText = (
   kv: KVNamespace | undefined,
   key: string
@@ -123,7 +161,8 @@ const readText = (
   }
 
   return Effect.tryPromise({
-    try: () => kv.get(key, "text"),
+    try: () =>
+      kv.get(key, { type: "text", cacheTtl: EDGE_CACHE_TTL_SECONDS }),
     catch: () => null,
   }).pipe(Effect.catch(() => Effect.succeed(null)))
 }
@@ -131,14 +170,15 @@ const readText = (
 const writeText = (
   kv: KVNamespace | undefined,
   key: string,
-  value: string
+  value: string,
+  ttlSeconds: number
 ): Effect.Effect<void> => {
   if (!kv) {
     return Effect.void
   }
 
   return Effect.tryPromise({
-    try: () => kv.put(key, value, { expirationTtl: TTL_SECONDS }),
+    try: () => kv.put(key, value, { expirationTtl: ttlSeconds }),
     catch: () => undefined,
   }).pipe(
     Effect.catch(() => Effect.void),
@@ -154,7 +194,11 @@ export class DropdownCache extends Context.Service<
     ) => Effect.Effect<OptionsResult | null>
     readonly putDropdown: (key: string, result: OptionsResult) => Effect.Effect<void>
     readonly getText: (key: string) => Effect.Effect<string | null>
-    readonly putText: (key: string, value: string) => Effect.Effect<void>
+    readonly putText: (
+      key: string,
+      value: string,
+      ttlSeconds?: number
+    ) => Effect.Effect<void>
   }
 >()("DropdownCache") {
   static readonly layer = (kv: KVNamespace | undefined): Layer.Layer<DropdownCache> =>
@@ -162,6 +206,12 @@ export class DropdownCache extends Context.Service<
       DropdownCache,
       DropdownCache.of({
         getDropdown: Effect.fn("dropdownCacheGet")(function* (key: string) {
+          const memo = dropdownMemo.get(key)
+
+          if (memo) {
+            return memo
+          }
+
           const text = yield* readText(kv, key)
 
           if (!text) {
@@ -177,15 +227,18 @@ export class DropdownCache extends Context.Service<
             return null
           }
 
-          const decoded = yield* Schema.decodeUnknownEffect(CachedDropdown)(
-            parsed
-          ).pipe(Effect.catch(() => Effect.succeed(null)))
+          const decoded = yield* decodeCachedDropdown(parsed).pipe(
+            Effect.catch(() => Effect.succeed(null))
+          )
 
           if (!decoded) {
             return null
           }
 
-          return fromCached(decoded)
+          const result = fromCached(decoded)
+          dropdownMemo.set(key, result)
+
+          return result
         }),
         putDropdown: Effect.fn("dropdownCachePut")(function* (
           key: string,
@@ -197,10 +250,18 @@ export class DropdownCache extends Context.Service<
             return
           }
 
-          yield* writeText(kv, key, JSON.stringify(payload))
+          dropdownMemo.set(key, fromCached(payload))
+
+          yield* writeText(
+            kv,
+            key,
+            JSON.stringify(payload),
+            ttlSecondsForField(result.field)
+          )
         }),
         getText: (key) => readText(kv, key),
-        putText: (key, value) => writeText(kv, key, value),
+        putText: (key, value, ttlSeconds) =>
+          writeText(kv, key, value, ttlSeconds ?? PLACE_TTL_SECONDS),
       })
     )
 }

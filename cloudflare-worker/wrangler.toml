@@ -11,6 +11,18 @@ compatibility_flags = ["nodejs_compat"]
 [vars]
 # OCR_SERVER_URL = "https://your-server.example.com/ocr"
 
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+
+# Keep the geography tree warm so no caller ever triggers a cold crawl of the
+# two portals. Also reachable manually: POST /admin/warm-geography
+[triggers]
+crons = ["17 2 * * *"]
+
 [[kv_namespaces]]
 binding = "DROPDOWN_CACHE"
 id = "00f4d8713f1943d3b4a466457f0dd2b5"

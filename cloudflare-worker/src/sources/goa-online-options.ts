@@ -131,4 +131,114 @@ export const getGoaOnlineOptions = Effect.fn("getGoaOnlineOptions")(function* (
   }
 })
 
+export type CrawledOnlineTaluka = {
+  readonly v: string
+  readonly l: string
+  readonly villages: ReadonlyArray<{ readonly v: string; readonly l: string }>
+}
+
+export type CrawledOnline = {
+  readonly talukas: ReadonlyArray<CrawledOnlineTaluka>
+  readonly partial: boolean
+}
+
+/**
+ * Entering REV31 costs two round trips, so opening a session per taluka was
+ * the bulk of the old ~38-request crawl. A few sessions, each walking a slice
+ * of the taluka list, keeps the request count near one-per-taluka while still
+ * overlapping the waits. Kept low on purpose — Goa Online is fragile.
+ */
+const SESSION_COUNT = 3
+
+const sliceForSession = <A>(
+  items: ReadonlyArray<A>,
+  index: number,
+  total: number
+): ReadonlyArray<A> => items.filter((_, position) => position % total === index)
+
+const crawlOnlineSlice = Effect.fn("crawlGoaOnlineSlice")(function* (
+  talukas: ReadonlyArray<{ readonly value: string; readonly label: string }>
+) {
+  const collected: CrawledOnlineTaluka[] = []
+
+  if (talukas.length === 0) {
+    return { talukas: collected, partial: false }
+  }
+
+  let state: GoaOnlineSessionState = yield* enterGoaOnlinePropertyRegister()
+  let partial = false
+
+  for (const taluka of talukas) {
+    const next = yield* goaOnlineAsyncPost(
+      state,
+      GOA_ONLINE_FIELDS.taluka,
+      dropdownValues({ taluka: taluka.value }, ["taluka"])
+    ).pipe(Effect.catch(() => Effect.succeed(undefined)))
+
+    if (!next) {
+      partial = true
+      continue
+    }
+
+    state = next
+
+    collected.push({
+      v: taluka.value,
+      l: taluka.label,
+      villages: parseSelectOptions(state.html, GOA_ONLINE_FIELDS.village).map(
+        (option) => ({ v: option.value, l: option.label })
+      ),
+    })
+  }
+
+  return { talukas: collected, partial }
+})
+
+export const crawlGoaOnlineGeography = Effect.fn("crawlGoaOnlineGeography")(
+  function* (): Effect.fn.Return<CrawledOnline, AppError> {
+    const entry = yield* enterGoaOnlinePropertyRegister()
+
+    const talukas = parseSelectOptions(entry.html, GOA_ONLINE_FIELDS.taluka)
+
+    if (talukas.length === 0) {
+      return yield* new ValidationError({
+        message: "Taluka list was empty — Goa Online may be down.",
+      })
+    }
+
+    const sessions = Math.min(SESSION_COUNT, talukas.length)
+
+    const slices = yield* Effect.forEach(
+      Array.from({ length: sessions }, (_, index) => index),
+      (index) => crawlOnlineSlice(sliceForSession(talukas, index, sessions)),
+      { concurrency: sessions }
+    )
+
+    const byValue = new Map<string, CrawledOnlineTaluka>()
+
+    for (const slice of slices) {
+      for (const taluka of slice.talukas) {
+        byValue.set(taluka.v, taluka)
+      }
+    }
+
+    // Restore the portal's own ordering after the round-robin split.
+    const ordered: CrawledOnlineTaluka[] = []
+
+    for (const taluka of talukas) {
+      const hit = byValue.get(taluka.value)
+
+      if (hit) {
+        ordered.push(hit)
+      }
+    }
+
+    return {
+      talukas: ordered,
+      partial:
+        slices.some((slice) => slice.partial) || ordered.length < talukas.length,
+    } satisfies CrawledOnline
+  }
+)
+
 export const GOA_ONLINE_FIELDS_LIST: FieldName[] = [...GOA_ONLINE_FIELD_ORDER]

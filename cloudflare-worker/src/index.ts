@@ -19,7 +19,7 @@ import type { Env } from "./env"
 import { errorMessage, ValidationError } from "./errors"
 import { createPropertyMcpServer } from "./mcp/server"
 import { AppConfig, appLayer } from "./services"
-import { getPropertyGeography } from "./sources/geography"
+import { getPropertyGeography, refreshAllGeography } from "./sources/geography"
 import { listSources } from "./sources/registry"
 
 export type { Env }
@@ -32,6 +32,21 @@ const CORS_HEADERS = {
 } as const
 
 const mcpOptions = { route: "/mcp", corsOptions: { origin: "*" } }
+
+/**
+ * createMcpHandler builds a stateless handler plus a legacy-compat handler on
+ * construction. Rebuilding both on every MCP request — including each
+ * tools/list — was pure per-request setup. env is fixed for the isolate.
+ */
+let mcpHandler: ReturnType<typeof createMcpHandler> | undefined
+
+const getMcpHandler = (env: Env): ReturnType<typeof createMcpHandler> => {
+  if (!mcpHandler) {
+    mcpHandler = createMcpHandler(() => createPropertyMcpServer(env), mcpOptions)
+  }
+
+  return mcpHandler
+}
 
 const json = (data: typeof Schema.Json.Type, status = 200): Response =>
   new Response(JSON.stringify(data), {
@@ -94,10 +109,7 @@ const handleRequest = Effect.fn("handleRequest")(function* (
       return unauthorized()
     }
 
-    return createMcpHandler(
-      () => createPropertyMcpServer(env),
-      mcpOptions
-    )(request, env, ctx)
+    return getMcpHandler(env)(request, env, ctx)
   }
 
   const publicGet =
@@ -117,6 +129,12 @@ const handleRequest = Effect.fn("handleRequest")(function* (
       mcp: "/mcp",
       sources: listSources().map((source) => source.id),
     })
+  }
+
+  if (request.method === "POST" && url.pathname === "/admin/warm-geography") {
+    const results = yield* refreshAllGeography()
+
+    return json({ warmed: results })
   }
 
   if (request.method === "GET" && url.pathname === "/openapi.json") {
@@ -252,6 +270,23 @@ const toErrorResponse = (error: import("./errors").AppError): Response =>
   json({ success: false, error: errorMessage(error) }, 502)
 
 export default {
+  /**
+   * Cron-warmed geography. Crawling two portals takes long enough that no real
+   * caller should ever be the one to trigger it; on a cold KV that used to be
+   * ~40 serial round trips inside someone's tool call.
+   */
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    ctx.waitUntil(
+      Effect.runPromise(
+        refreshAllGeography().pipe(Effect.provide(appLayer(env)))
+      )
+    )
+  },
+
   async fetch(
     request: Request,
     env: Env,
