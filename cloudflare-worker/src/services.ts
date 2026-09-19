@@ -5,7 +5,7 @@ import { CaptchaError, ConfigError, NetworkError, OcrError } from "./errors"
 import { type FormFields } from "./form"
 import { fetchBytes } from "./http"
 import { DropdownCache } from "./cache/dropdown-cache"
-import { isPngBase64, PNG_MIME, sniffImageMime, toBase64 } from "./media"
+import { asciiFromBytes, isPngBase64, PNG_MIME, sniffImageMime, toBase64Bytes } from "./media"
 
 /** Rasterising a 20-page record on a modest box outlasts the default budget. */
 const RENDER_TIMEOUT_MS = 90_000
@@ -15,6 +15,12 @@ const EXTRACT_TEXT_TIMEOUT_MS = 30_000
 const OcrResponse = Schema.Struct({
   text: Schema.optional(Schema.String),
   error: Schema.optional(Schema.String),
+})
+
+const RenderPdfHeader = Schema.Struct({
+  pageCount: Schema.Number,
+  rendered: Schema.Number,
+  truncated: Schema.Boolean,
 })
 
 const RenderPdfResponse = Schema.Struct({
@@ -53,6 +59,8 @@ export class AppConfig extends Context.Service<
 type AppConfigValue = AppConfig["Service"]
 
 const decodeOcrResponse = Schema.decodeUnknownEffect(OcrResponse)
+
+const decodeRenderPdfHeader = Schema.decodeUnknownEffect(RenderPdfHeader)
 
 const decodeRenderPdfResponse = Schema.decodeUnknownEffect(RenderPdfResponse)
 
@@ -140,6 +148,85 @@ const solveCaptcha = Effect.fn("solveCaptcha")(function* (
   return text
 })
 
+const HEADER_SCAN = 512
+
+const newlineIndex = (bytes: Uint8Array, limit: number): number => {
+  const end = bytes.length < limit ? bytes.length : limit
+
+  for (let index = 0; index < end; index += 1) {
+    if (bytes[index] === 0x0a) {
+      return index
+    }
+  }
+
+  return -1
+}
+
+const splitPageLines = (bytes: Uint8Array): string[] => {
+  const pages: string[] = []
+  let start = 0
+
+  for (let index = 0; index <= bytes.length; index += 1) {
+    if (index !== bytes.length && bytes[index] !== 0x0a) {
+      continue
+    }
+
+    if (index > start) {
+      pages.push(asciiFromBytes(bytes.subarray(start, index)))
+    }
+
+    start = index + 1
+  }
+
+  return pages
+}
+
+const parsePackedPages = Effect.fn("parsePackedPages")(function* (bytes: Uint8Array) {
+  const split = newlineIndex(bytes, HEADER_SCAN)
+
+  if (split < 2) {
+    return undefined
+  }
+
+  const parsedJson = yield* Effect.try({
+    try: () => JSON.parse(asciiFromBytes(bytes.subarray(0, split))),
+    catch: () => undefined,
+  }).pipe(Effect.catch(() => Effect.succeed(undefined)))
+
+  if (parsedJson === undefined) {
+    return undefined
+  }
+
+  const header = yield* decodeRenderPdfHeader(parsedJson).pipe(
+    Effect.catch(() => Effect.succeed(undefined))
+  )
+
+  if (!header) {
+    return undefined
+  }
+
+  const pages = splitPageLines(bytes.subarray(split + 1))
+
+  if (pages.length === 0) {
+    return undefined
+  }
+
+  for (const encoded of pages) {
+    if (!isPngBase64(encoded)) {
+      return yield* new OcrError({
+        message: "PDF render included a page that was not a PNG",
+      })
+    }
+  }
+
+  return {
+    pageCount: header.pageCount,
+    rendered: pages.length,
+    truncated: header.truncated || header.pageCount > pages.length,
+    pages,
+  } satisfies RenderedPdf
+})
+
 const renderPdf = Effect.fn("renderPdf")(function* (
   config: AppConfigValue,
   bytes: ArrayBuffer
@@ -154,7 +241,6 @@ const renderPdf = Effect.fn("renderPdf")(function* (
     cookie: "",
     headers: ocrHeaders(config, "application/pdf"),
     body: bytes,
-    // Rasterising a long record legitimately takes a while.
     timeoutMs: RENDER_TIMEOUT_MS,
   }).pipe(
     Effect.catchTag(
@@ -171,15 +257,18 @@ const renderPdf = Effect.fn("renderPdf")(function* (
   }
 
   if (sniffImageMime(result.bytes) === PNG_MIME) {
-    const copy = new Uint8Array(result.bytes.byteLength)
-    copy.set(result.bytes)
-
     return {
       pageCount: 1,
       rendered: 1,
       truncated: false,
-      pages: [toBase64(copy.buffer)],
+      pages: [toBase64Bytes(result.bytes)],
     } satisfies RenderedPdf
+  }
+
+  const packed = yield* parsePackedPages(result.bytes)
+
+  if (packed) {
+    return packed
   }
 
   const parsedJson = yield* Effect.try({
@@ -204,7 +293,6 @@ const renderPdf = Effect.fn("renderPdf")(function* (
   const pages: string[] = []
 
   for (const encoded of decoded.pages) {
-    // PNG magic has a fixed base64 prefix, so this validates without decoding.
     if (!isPngBase64(encoded)) {
       return yield* new OcrError({
         message: "PDF render included a page that was not a PNG",

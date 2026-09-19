@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer"
 import { Match } from "effect"
 
 import { extractPdfFromBytes, isPdf } from "./pdf"
@@ -137,30 +138,22 @@ export const extensionForMime = (mimeType: VisualMime): string =>
 export const filenameForStem = (stem: string, mimeType: VisualMime): string =>
   `${stem}.${extensionForMime(mimeType)}`
 
-/** String.fromCharCode.apply is limited by the argument-count cap; 32 KB stays well under it. */
-const BASE64_CHUNK = 0x8000
+export const toBase64Bytes = (bytes: Uint8Array): string =>
+  Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")
 
-export const toBase64 = (buffer: ArrayBuffer): string => {
-  const bytes = new Uint8Array(buffer)
-  const parts: string[] = []
-
-  for (let index = 0; index < bytes.length; index += BASE64_CHUNK) {
-    parts.push(String.fromCharCode(...bytes.subarray(index, index + BASE64_CHUNK)))
-  }
-
-  return btoa(parts.join(""))
-}
+export const toBase64 = (buffer: ArrayBuffer): string => toBase64Bytes(new Uint8Array(buffer))
 
 export const fromBase64 = (encoded: string): Uint8Array => {
-  const binary = atob(encoded)
-  const bytes = new Uint8Array(binary.length)
-
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index)
-  }
+  const decoded = Buffer.from(encoded, "base64")
+  const bytes = new Uint8Array(decoded.byteLength)
+  bytes.set(decoded)
 
   return bytes
 }
+
+/** Packed `/render-pdf` page lines are ASCII; latin1 copies bytes to a string with no UTF-8 work. */
+export const asciiFromBytes = (bytes: Uint8Array): string =>
+  Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1")
 
 /**
  * PNG magic (89 50 4E 47 0D 0A 1A 0A) encodes to a fixed 11-character base64

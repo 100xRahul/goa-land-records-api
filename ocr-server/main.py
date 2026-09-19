@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 import threading
 from io import BytesIO
@@ -8,6 +9,7 @@ import ddddocr
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
 app = FastAPI(title="Goa Captcha OCR", version="1.0.0")
 
@@ -167,7 +169,35 @@ def _png_bytes(image) -> bytes:
     return buffer.getvalue()
 
 
-def _render_pages(pdf_bytes: bytes) -> dict[str, object]:
+def _pack_pages(
+    page_count: int,
+    rendered: int,
+    truncated: bool,
+    pages: list[str],
+) -> bytes:
+    """Tiny JSON header, then one already-packed PNG per line.
+
+    The Worker forwards those lines as MCP image data. A JSON array of pages
+    would force it to parse megabytes just to peel the strings back out.
+    """
+    header = json.dumps(
+        {
+            "pageCount": page_count,
+            "rendered": rendered,
+            "truncated": truncated,
+        },
+        separators=(",", ":"),
+    ).encode("ascii")
+    parts = [header]
+
+    for page in pages:
+        parts.append(b"\n")
+        parts.append(page.encode("ascii"))
+
+    return b"".join(parts)
+
+
+def _render_pages(pdf_bytes: bytes) -> bytes:
     import pypdfium2 as pdfium
 
     pdf = pdfium.PdfDocument(pdf_bytes)
@@ -189,19 +219,14 @@ def _render_pages(pdf_bytes: bytes) -> dict[str, object]:
     finally:
         pdf.close()
 
-    return {
-        "pageCount": page_count,
-        "rendered": rendered,
-        "truncated": page_count > rendered,
-        "pages": pages,
-    }
+    return _pack_pages(page_count, rendered, page_count > rendered, pages)
 
 
 @app.post("/render-pdf")
 async def render_pdf(
     request: Request,
     x_api_key: Annotated[str | None, Header()] = None,
-) -> dict[str, object]:
+) -> Response:
     """Rasterize each PDF page to its own PNG. Bytes stay in memory and are discarded with the request."""
     check_api_key(x_api_key)
     pdf_bytes = await request.body()
@@ -218,11 +243,11 @@ async def render_pdf(
         ) from exc
 
     try:
-        # pdfium rasterising and PNG encoding are blocking CPU; keep them off
-        # the event loop so two callers actually overlap.
-        return await run_in_threadpool(_render_pages, pdf_bytes)
+        packed = await run_in_threadpool(_render_pages, pdf_bytes)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"PDF render failed: {exc}") from exc
+
+    return Response(content=packed, media_type="application/vnd.goa.pages.v1")
 
 
 @app.get("/")
