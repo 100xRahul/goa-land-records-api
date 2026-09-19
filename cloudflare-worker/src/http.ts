@@ -1,8 +1,15 @@
-import { Effect } from "effect"
+import { Effect, Predicate, Schedule } from "effect"
 
 import { mergeSetCookie } from "./aspnet"
 import { HttpStatusError, NetworkError } from "./errors"
 import { BROWSER_USER_AGENT, type FormFields } from "./form"
+
+/** Government portals stall rather than refuse; without this a hung socket hangs the Worker. */
+const DEFAULT_TIMEOUT_MS = 30_000
+
+const RETRY_ATTEMPTS = 2
+
+const RETRY_BASE_MS = 400
 
 export type FetchSpec = {
   readonly method: "GET" | "POST"
@@ -10,6 +17,9 @@ export type FetchSpec = {
   readonly cookie: string
   readonly headers: FormFields
   readonly body?: BodyInit
+  readonly timeoutMs?: number
+  /** Skip retries where a repeat costs more than a fast failure. */
+  readonly retry?: boolean
 }
 
 export type FetchBytes = {
@@ -34,12 +44,38 @@ const buildHeaders = (spec: FetchSpec): Headers => {
   return headers
 }
 
-export const fetchBytes = Effect.fn("fetchBytes")(function* (spec: FetchSpec) {
-  const headers = buildHeaders(spec)
+/**
+ * Binary bodies (captcha GIFs, RoR PDFs, rendered PNGs) never read `.text`.
+ * Decode on first access so those paths skip building a throwaway string.
+ */
+const withLazyText = (
+  base: Omit<FetchBytes, "text">
+): FetchBytes => {
+  let decoded: string | undefined
 
+  return {
+    ...base,
+    get text(): string {
+      if (decoded === undefined) {
+        decoded = new TextDecoder("utf-8").decode(base.bytes)
+      }
+
+      return decoded
+    },
+  }
+}
+
+const isNetworkError = Predicate.isTagged("NetworkError")
+
+/** Transient upstream trouble only: a 4xx means the request itself is wrong. */
+const isRetryable = (error: NetworkError | HttpStatusError): boolean =>
+  isNetworkError(error) || error.status === 429 || error.status >= 500
+
+const fetchOnce = Effect.fn("fetchOnce")(function* (spec: FetchSpec) {
   const init: RequestInit = {
     method: spec.method,
-    headers,
+    headers: buildHeaders(spec),
+    signal: AbortSignal.timeout(spec.timeoutMs ?? DEFAULT_TIMEOUT_MS),
   }
 
   if (spec.body !== undefined) {
@@ -68,11 +104,25 @@ export const fetchBytes = Effect.fn("fetchBytes")(function* (spec: FetchSpec) {
     })
   }
 
-  return {
+  return withLazyText({
     status: response.status,
     url: response.url || spec.url,
     cookie: mergeSetCookie(spec.cookie, response.headers.get("set-cookie")),
     bytes,
-    text: new TextDecoder("utf-8").decode(bytes),
-  } satisfies FetchBytes
+  })
+})
+
+/** A single portal blip used to fail the whole tool call and cost the user a full re-run. */
+export const fetchBytes = Effect.fn("fetchBytes")(function* (spec: FetchSpec) {
+  if (spec.retry === false) {
+    return yield* fetchOnce(spec)
+  }
+
+  return yield* fetchOnce(spec).pipe(
+    Effect.retry({
+      times: RETRY_ATTEMPTS,
+      while: isRetryable,
+      schedule: Schedule.exponential(RETRY_BASE_MS),
+    })
+  )
 })
