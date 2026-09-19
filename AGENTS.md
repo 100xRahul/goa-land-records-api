@@ -85,8 +85,10 @@ Do not convert `scripts/` to Effect.
 
 ## Git
 
-- Commit only when asked. Do not push unless asked.
-- Do not commit `.env`, `.dev.vars`, keys, or `output/`.
+- After each completed change, commit and push to `origin/main`. Do not wait to be asked.
+- One commit per logical change. Message says why, not a file list.
+- Do not commit `.env`, `.dev.vars`, keys, `.cursor/`, or `output/`.
+- Do not amend pushed commits, force-push, or skip hooks.
 - Secrets: `wrangler secret put OCR_SERVER_URL|OCR_API_KEY|API_KEY`.
 
 ## Boundaries
