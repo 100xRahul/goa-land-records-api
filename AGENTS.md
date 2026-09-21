@@ -17,6 +17,16 @@ npm run dev          # MCP at http://localhost:8787/mcp
 npm run deploy
 ```
 
+From `web/`:
+
+```bash
+npm install
+npm run typecheck
+npm run lint
+npm run lint:fix
+npm run dev          # http://localhost:3000
+```
+
 From repo root (Playwright, not Effect):
 
 ```bash
@@ -24,12 +34,12 @@ npm run manual:goa-f114
 npm run manual:goa-online
 ```
 
-After Worker changes: `typecheck` + `lint`. There is no automated test suite yet.
+After Worker or `web/` changes: `typecheck` + `lint`. There is no automated test suite yet.
 
 ## Stack
 
 - Worker: TypeScript 5.7, Effect 4 (`effect@^4.0.0-rc.116`), Wrangler 3, MCP SDK `@modelcontextprotocol/server` v2, `agents` `createMcpHandler`
-- Lint: oxlint + vendored `dmmulroy/anti-slop` (`oxlint.config.ts`)
+- Lint: oxlint + vendored `dmmulroy/anti-slop` (`cloudflare-worker/oxlint.config.ts`, `web/oxlint.config.ts`). Do not add ESLint.
 - OCR: separate `ocr-server/` (ddddocr). Worker calls it via `OCR_SERVER_URL`
 
 ## Structure
@@ -42,6 +52,7 @@ cloudflare-worker/src/sources/      # government adapters; register in registry.
 cloudflare-worker/src/billing/      # OAuth/access draft — not mounted
 ocr-server/                         # captcha OCR
 scripts/                            # manual Playwright; leave as plain TS
+web/                                # Next.js RoR Desk; oxlint + anti-slop, not ESLint
 ```
 
 ## Architecture
@@ -115,5 +126,5 @@ Never:
 
 - Wire Stripe or another payment gateway without being asked.
 - Commit secrets.
-- Edit `node_modules/` or `cloudflare-worker/tools/oxlint/anti-slop/` except for lint config.
+- Edit `node_modules/` or vendored `tools/oxlint/anti-slop/` except for lint config.
 - Guess dropdown codes or skip the REV31 entry path.
