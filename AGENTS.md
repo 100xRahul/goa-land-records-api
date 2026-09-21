@@ -40,7 +40,7 @@ After Worker or `web/` changes: `typecheck` + `lint`. There is no automated test
 
 - Worker: TypeScript 5.7, Effect 4 (`effect@^4.0.0-rc.116`), Wrangler 3, MCP SDK `@modelcontextprotocol/server` v2, `agents` `createMcpHandler`
 - Lint: oxlint + vendored `dmmulroy/anti-slop` (`cloudflare-worker/oxlint.config.ts`, `web/oxlint.config.ts`). Do not add ESLint.
-- OCR: separate `ocr-server/` (ddddocr). Worker calls it via `OCR_SERVER_URL`
+- Web: Next.js 16 App Router, Effect 4 on the server, AI SDK 7 (`ai`, `@ai-sdk/react`, `@ai-sdk/mcp`), json-render. Env: `WORKSPACE_PASSPHRASE`, `AI_GATEWAY_API_KEY`, optional `MCP_URL` / `MCP_API_KEY` / `ROR_MODEL`. History lives in `web/data/` (do not commit).
 
 ## Structure
 
@@ -52,7 +52,8 @@ cloudflare-worker/src/sources/      # government adapters; register in registry.
 cloudflare-worker/src/billing/      # OAuth/access draft — not mounted
 ocr-server/                         # captcha OCR
 scripts/                            # manual Playwright; leave as plain TS
-web/                                # Next.js RoR Desk; oxlint + anti-slop, not ESLint
+web/                                # Next.js RoR Desk; Effect server, oxlint + anti-slop
+web/data/                           # local SQLite + page images; gitignored
 ```
 
 ## Architecture
