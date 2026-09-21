@@ -22,7 +22,7 @@ export function MessageAttachments({
   }
 
   return (
-    <Attachments variant="grid" className="ml-0 w-full justify-end">
+    <Attachments variant="grid" className="ml-0 w-full max-w-[18rem] justify-end">
       {files.map((file, index) => {
         const id = attachmentIdOf(file, `${messageId}:${String(index)}`)
 

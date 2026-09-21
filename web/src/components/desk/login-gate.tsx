@@ -67,40 +67,46 @@ export function LoginGate() {
 
   if (checking) {
     return (
-      <main className="flex min-h-dvh items-center justify-center bg-[color:var(--sidebar)] text-sm text-[color:var(--gold)]">
-        Opening the desk…
+      <main className="login-stage flex min-h-dvh items-end p-safe">
+        <p className="login-pulse font-serif text-lg text-[color:var(--gold)]">
+          Opening the desk…
+        </p>
       </main>
     )
   }
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-[color:var(--sidebar)] px-4 py-10 text-[color:var(--paper)]">
-      <form
-        className="w-full max-w-md rounded-3xl border border-white/10 bg-[color:var(--sidebar)] p-8 shadow-2xl"
-        onSubmit={handleSubmit}
-      >
-        <p className="text-[11px] uppercase tracking-[0.2em] text-[color:var(--gold)]">Goa land records</p>
-        <h1 className="mt-2 font-serif text-4xl">RoR Desk</h1>
-        <p className="mt-3 text-sm leading-6 text-[color:var(--gold)]">
+    <main className="login-stage flex min-h-dvh flex-col justify-between gap-16 p-safe md:flex-row md:items-end md:gap-12">
+      <header className="max-w-4xl">
+        <p className="text-[11px] uppercase tracking-[0.28em] text-[color:var(--gold)]">
+          Goa land records
+        </p>
+        <h1 className="login-title mt-5">
+          RoR
+          <span className="block">Desk</span>
+        </h1>
+        <p className="mt-7 max-w-md text-sm leading-6 text-[color:var(--gold)]">
           Form I & XIV and Property Register, with the page images in the chat. Attach a paid copy
           when the portal will not give it for free.
         </p>
-        <label className="mt-8 block text-xs uppercase tracking-wide text-[color:var(--gold)]">
+      </header>
+      <form className="login-glass w-full max-w-[20.5rem] p-5" onSubmit={handleSubmit}>
+        <label className="block text-[11px] uppercase tracking-[0.16em] text-[color:var(--gold)]">
           Clerk name
           <input
             value={name}
             autoComplete="username"
-            className="mt-2 w-full rounded-2xl border border-white/15 bg-black/20 px-4 py-3 text-sm text-[color:var(--paper)] outline-none"
+            className="mt-2 w-full rounded-2xl border border-[color-mix(in_oklch,var(--paper)_16%,transparent)] bg-[color-mix(in_oklch,var(--ink)_22%,transparent)] px-3.5 py-2.5 text-sm text-[color:var(--paper)] outline-none focus-visible:border-[color:var(--gold)]"
             onChange={(event) => setName(event.target.value)}
           />
         </label>
-        <label className="mt-4 block text-xs uppercase tracking-wide text-[color:var(--gold)]">
+        <label className="mt-4 block text-[11px] uppercase tracking-[0.16em] text-[color:var(--gold)]">
           Workspace passphrase
           <input
             type="password"
             value={passphrase}
             autoComplete="current-password"
-            className="mt-2 w-full rounded-2xl border border-white/15 bg-black/20 px-4 py-3 text-sm text-[color:var(--paper)] outline-none"
+            className="mt-2 w-full rounded-2xl border border-[color-mix(in_oklch,var(--paper)_16%,transparent)] bg-[color-mix(in_oklch,var(--ink)_22%,transparent)] px-3.5 py-2.5 text-sm text-[color:var(--paper)] outline-none focus-visible:border-[color:var(--gold)]"
             onChange={(event) => setPassphrase(event.target.value)}
           />
         </label>
@@ -112,7 +118,7 @@ export function LoginGate() {
         <button
           type="submit"
           disabled={pending}
-          className="mt-6 w-full rounded-2xl bg-[color:var(--laterite)] py-3 text-sm font-medium disabled:opacity-50"
+          className="mt-5 w-full rounded-full bg-[color:var(--laterite)] py-2.5 text-sm font-medium text-[color:var(--paper)] disabled:opacity-50"
         >
           {pending ? "Opening…" : "Open desk"}
         </button>

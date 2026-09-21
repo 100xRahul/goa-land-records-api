@@ -1,9 +1,12 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 
+import { ChatHeader } from "./chat-header"
 import { ChatPane } from "./chat-pane"
+import { EmptyDesk } from "./empty-desk"
 import { Sidebar } from "./sidebar"
+import { DeskSkeleton } from "./skeletons"
 import { useChatMessages } from "@/hooks/use-chat-messages"
 import { useDeskSnapshot } from "@/hooks/use-desk-snapshot"
 
@@ -20,60 +23,71 @@ export function DeskShell({ chatId }: { chatId?: string }) {
     setDrawer(true)
   }, [])
 
-  if (snapshot === null || messages === null) {
-    return (
-      <div className="flex min-h-dvh items-center justify-center bg-[color:var(--wash)] text-sm text-[color:var(--muted)]">
-        Opening the desk…
-      </div>
-    )
+  const activeChat = useMemo(
+    () => snapshot?.chats.find((chat) => chat.id === chatId),
+    [snapshot, chatId]
+  )
+
+  const activeFolder = useMemo(
+    () => snapshot?.projects.find((project) => project.id === activeChat?.projectId),
+    [snapshot, activeChat]
+  )
+
+  if (snapshot === null) {
+    return <DeskSkeleton />
   }
 
   const error = snapshotError ?? chatError
 
   return (
-    <div className="flex min-h-dvh bg-[color:var(--wash)] text-[color:var(--ink)]">
-      <Sidebar
-        snapshot={snapshot}
-        chatId={chatId}
-        open={drawer}
-        onClose={closeDrawer}
-        onRefresh={refresh}
-      />
-      <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
-        <header className="flex items-center gap-3 border-b border-[color:var(--line)] px-4 py-3 md:hidden">
-          <button
-            type="button"
-            className="rounded-lg border border-[color:var(--line)] px-3 py-1 text-sm"
-            onClick={openDrawer}
-          >
-            Folders
-          </button>
-          <span className="font-serif text-lg">RoR Desk</span>
-        </header>
-        {error ? (
-          <p className="px-4 py-2 text-sm text-red-800" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {chatId ? (
-          <ChatPane
-            key={chatId}
-            chatId={chatId}
-            initialMessages={messages}
-            onRefresh={refresh}
-          />
-        ) : (
-          <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-            <p className="font-serif text-3xl">Client folders on the left</p>
-            <p className="mt-3 max-w-md text-sm leading-6 text-[color:var(--muted)]">
-              Group lookups by client, then open a chat. Attach paid copies or let the desk fetch
-              Form I & XIV. Record pages stay in the thread after you leave.
+    <div className="flex h-dvh flex-col bg-[color:var(--wash)] p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pr-[max(0.5rem,env(safe-area-inset-right))] pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] md:p-3">
+      <div className="flex min-h-0 flex-1 overflow-hidden rounded-[1.75rem] border border-[color:var(--line)] bg-[color:var(--paper)] shadow-[0_24px_80px_rgba(28,20,16,0.12)]">
+        <Sidebar
+          snapshot={snapshot}
+          chatId={chatId}
+          open={drawer}
+          onClose={closeDrawer}
+          onRefresh={refresh}
+        />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {chatId ? (
+            <ChatHeader
+              folderName={activeFolder?.name ?? "Client"}
+              chatTitle={activeChat?.title ?? "Lookup"}
+              onOpenFolders={openDrawer}
+            />
+          ) : (
+            <div className="flex h-11 shrink-0 items-center gap-3 px-3 md:hidden">
+              <button
+                type="button"
+                className="rounded-full px-2.5 py-1 text-xs text-[color:var(--muted)] ring-1 ring-inset ring-[color:var(--line)]"
+                onClick={openDrawer}
+              >
+                Folders
+              </button>
+              <span className="font-serif text-lg tracking-tight">RoR Desk</span>
+            </div>
+          )}
+          {error ? (
+            <p className="px-4 py-2 text-sm text-red-800" role="alert">
+              {error}
             </p>
-            <p className="mt-4 text-sm text-[color:var(--muted)] md:hidden">
-              Tap Folders to add a client and start a lookup.
-            </p>
-          </div>
-        )}
+          ) : null}
+          {chatId && messages !== null ? (
+            <ChatPane
+              key={chatId}
+              chatId={chatId}
+              initialMessages={messages}
+              onRefresh={refresh}
+            />
+          ) : chatId ? (
+            <div className="flex flex-1 items-center justify-center text-sm text-[color:var(--muted)]">
+              Opening lookup…
+            </div>
+          ) : (
+            <EmptyDesk />
+          )}
+        </div>
       </div>
     </div>
   )

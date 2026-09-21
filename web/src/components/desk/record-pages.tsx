@@ -1,37 +1,74 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 
 import type { RecordPage } from "@/lib/record-pages"
+import { FilmLightbox } from "./film-lightbox"
 
-export function RecordPages({ pages, mapUrl }: { pages: ReadonlyArray<RecordPage>; mapUrl: string | null }) {
-  const [active, setActive] = useState<string | null>(null)
+export function RecordPages({
+  pages,
+  mapUrl,
+}: {
+  pages: ReadonlyArray<RecordPage>
+  mapUrl: string | null
+}) {
+  const [activeId, setActiveId] = useState<string | null>(null)
+
+  const frames = useMemo(() => {
+    const urls: Array<{ id: string; url: string; label: string }> = []
+
+    for (const page of pages) {
+      urls.push({
+        id: page.mediaId,
+        url: page.url,
+        label: `Record page ${String(page.page)}`,
+      })
+    }
+
+    return urls
+  }, [pages])
+
+  const closeLightbox = useCallback(() => {
+    setActiveId(null)
+  }, [])
+
+  const openLightbox = useCallback((mediaId: string) => {
+    setActiveId(mediaId)
+  }, [])
 
   if (pages.length === 0 && mapUrl === null) {
     return null
   }
 
   return (
-    <div className="mt-3 space-y-3">
+    <div className="mt-4 space-y-3">
       {pages.length > 0 ? (
-        <div className="flex snap-x gap-3 overflow-x-auto pb-1 md:grid md:grid-cols-2 md:overflow-visible">
-          {pages.map((page) => (
-            <button
-              key={page.mediaId}
-              type="button"
-              className="min-w-[18rem] snap-start overflow-hidden rounded-2xl border border-[color:var(--line)] bg-[color:var(--paper)] text-left shadow-sm md:min-w-0"
-              onClick={() => setActive(page.mediaId)}
-            >
-              <img
-                src={page.url}
-                alt={`Record page ${page.page}`}
-                className="h-auto w-full bg-[color:var(--wash)]"
-              />
-              <span className="block px-3 py-2 text-[11px] uppercase tracking-wide text-[color:var(--muted)]">
-                Page {page.page}
-              </span>
-            </button>
-          ))}
+        <div className="-mx-1 flex snap-x snap-mandatory gap-3 overflow-x-auto px-1 pb-2">
+          {pages.map((page) => {
+            const selected = activeId === page.mediaId
+
+            return (
+              <button
+                key={page.mediaId}
+                type="button"
+                className={`w-36 shrink-0 snap-start overflow-hidden rounded-xl border text-left shadow-sm transition-colors ${
+                  selected
+                    ? "border-[color:var(--laterite)]"
+                    : "border-[color:var(--line)] hover:border-[color:var(--laterite)]"
+                }`}
+                onClick={() => openLightbox(page.mediaId)}
+              >
+                <img
+                  src={page.url}
+                  alt={`Record page ${String(page.page)}`}
+                  className="aspect-[3/4] h-auto w-full bg-[color:var(--wash)] object-cover"
+                />
+                <span className="block px-2.5 py-1.5 text-[11px] uppercase tracking-wide text-[color:var(--muted)]">
+                  Page {page.page}
+                </span>
+              </button>
+            )
+          })}
         </div>
       ) : null}
       {mapUrl ? (
@@ -44,19 +81,12 @@ export function RecordPages({ pages, mapUrl }: { pages: ReadonlyArray<RecordPage
           Open plot map PDF
         </a>
       ) : null}
-      {active ? (
-        <button
-          type="button"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => setActive(null)}
-        >
-          <img
-            src={pages.find((page) => page.mediaId === active)?.url}
-            alt="Record page"
-            className="max-h-full max-w-full rounded-lg"
-          />
-        </button>
-      ) : null}
+      <FilmLightbox
+        urls={frames}
+        activeId={activeId}
+        onClose={closeLightbox}
+        onActive={setActiveId}
+      />
     </div>
   )
 }

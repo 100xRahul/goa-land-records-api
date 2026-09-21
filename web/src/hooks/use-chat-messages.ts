@@ -6,14 +6,18 @@ import type { UIMessage } from "ai"
 
 export const useChatMessages = (chatId: string | undefined) => {
   const router = useRouter()
+  const [trackedChatId, setTrackedChatId] = useState(chatId)
   const [messages, setMessages] = useState<UIMessage[] | null>(chatId ? null : [])
   const [error, setError] = useState<string | null>(null)
 
+  if (trackedChatId !== chatId) {
+    setTrackedChatId(chatId)
+    setMessages(chatId ? null : [])
+    setError(null)
+  }
+
   useEffect(() => {
     if (!chatId) {
-      setMessages([])
-      setError(null)
-
       return
     }
 
@@ -22,6 +26,10 @@ export const useChatMessages = (chatId: string | undefined) => {
     const load = async () => {
       const response = await fetch(`/api/chats/${chatId}`)
 
+      if (cancelled) {
+        return
+      }
+
       if (response.status === 401) {
         router.replace("/")
 
@@ -29,9 +37,7 @@ export const useChatMessages = (chatId: string | undefined) => {
       }
 
       if (!response.ok) {
-        if (!cancelled) {
-          setError("That chat could not be opened.")
-        }
+        setError("That chat could not be opened.")
 
         return
       }

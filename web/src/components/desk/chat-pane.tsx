@@ -6,13 +6,9 @@ import { useCallback, useEffect, useMemo, useRef } from "react"
 
 import type { PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import { Composer } from "./composer"
+import { EmptyChat } from "./empty-chat"
 import { MessageBubble } from "./message-bubble"
-
-const starters = [
-  "Form I & XIV for Durbhat in Ponda, survey 15 subdiv 1",
-  "Which villages are in Bardez?",
-  "Property Register for a plot in Mapusa",
-]
+import { ThreadStatus } from "./thread-status"
 
 const isBusy = (status: ChatStatus): boolean =>
   status === "submitted" || status === "streaming"
@@ -26,6 +22,8 @@ export function ChatPane({
   initialMessages: UIMessage[]
   onRefresh: () => Promise<void>
 }) {
+  const threadRef = useRef<HTMLDivElement>(null)
+
   const transport = useMemo(
     () =>
       new DefaultChatTransport({
@@ -51,9 +49,19 @@ export function ChatPane({
   const previousStatus = useRef(status)
 
   useEffect(() => {
-    const node = document.getElementById("ror-thread")
+    const node = threadRef.current
 
-    node?.scrollTo({ top: node.scrollHeight, behavior: "smooth" })
+    if (node === null) {
+      return
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      node.scrollTo({ top: node.scrollHeight, behavior: "smooth" })
+    })
+
+    return () => {
+      window.cancelAnimationFrame(frame)
+    }
   }, [messages, status])
 
   useEffect(() => {
@@ -61,8 +69,18 @@ export function ChatPane({
 
     previousStatus.current = status
 
+    let cancelled = false
+
     if ((previous === "submitted" || previous === "streaming") && status === "ready") {
-      void onRefresh()
+      void onRefresh().then(() => {
+        if (cancelled) {
+          return
+        }
+      })
+    }
+
+    return () => {
+      cancelled = true
     }
   }, [status, onRefresh])
 
@@ -86,44 +104,41 @@ export function ChatPane({
     [sendMessage]
   )
 
+  const lastMessage = messages[messages.length - 1]
+
+  const waitingForAssistant =
+    messages.length > 0 && isBusy(status) && (lastMessage === undefined || lastMessage.role === "user")
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col bg-[color:var(--paper)]">
       <div
+        ref={threadRef}
         id="ror-thread"
-        className="flex-1 space-y-6 overflow-y-auto px-4 py-6 md:px-8"
+        className="min-h-0 flex-1 overflow-y-auto"
         role="log"
         aria-live="polite"
       >
-        {messages.length === 0 ? (
-          <div className="mx-auto max-w-xl pt-10">
-            <p className="font-serif text-3xl text-[color:var(--ink)]">Look up a Goa land record</p>
-            <p className="mt-3 text-sm leading-6 text-[color:var(--muted)]">
-              Ask for Form I & XIV or the Property Register, or attach a paid copy you already
-              downloaded. Page images stay in this thread.
-            </p>
-            <div className="mt-6 flex flex-col gap-2">
-              {starters.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  className="rounded-2xl border border-[color:var(--line)] bg-[color:var(--paper)] px-4 py-3 text-left text-sm hover:border-[color:var(--laterite)]"
-                  onClick={() => handleStarter(prompt)}
-                >
-                  {prompt}
-                </button>
-              ))}
+        <div className="mx-auto w-full max-w-3xl space-y-10 px-5 py-10 pb-36 md:px-8">
+          {messages.length === 0 ? (
+            <div className="flex min-h-[min(28rem,68vh)] items-center">
+              <EmptyChat onStarter={handleStarter} />
             </div>
-          </div>
-        ) : (
-          messages.map((message) => <MessageBubble key={message.id} message={message} />)
-        )}
-        {error ? (
-          <p className="text-sm text-red-800" role="alert">
-            {error.message}
-          </p>
-        ) : null}
+          ) : (
+            messages.map((message) => <MessageBubble key={message.id} message={message} />)
+          )}
+          {waitingForAssistant ? <ThreadStatus label="Looking up" wait="20–40s" /> : null}
+          {error ? (
+            <p className="text-sm text-red-800" role="alert">
+              {error.message}
+            </p>
+          ) : null}
+        </div>
       </div>
-      <Composer status={status} onSend={handleSend} onStop={stop} />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[color:var(--paper)] from-35% via-[color:var(--paper)]/80 to-transparent pt-16">
+        <div className="pointer-events-auto px-4 pb-4 md:px-8 md:pb-6">
+          <Composer status={status} onSend={handleSend} onStop={stop} />
+        </div>
+      </div>
       {isBusy(status) ? (
         <p className="sr-only" aria-live="polite">
           Looking up the record

@@ -31,6 +31,8 @@ import {
   RECORD_MAX_FILES,
 } from "@/lib/desk-files"
 
+import "./composer-theme.css"
+
 function PendingAttachment({
   file,
   onRemove,
@@ -76,6 +78,7 @@ export function Composer({
   onStop: () => void
 }) {
   const [error, setError] = useState<string | null>(null)
+  const busy = status === "submitted" || status === "streaming"
 
   const handleError = useCallback(
     (err: { code: "max_files" | "max_file_size" | "accept"; message: string }) => {
@@ -99,39 +102,48 @@ export function Composer({
     [onSend]
   )
 
+  const composerClass = busy
+    ? "ror-composer ror-composer-wait mx-auto max-w-3xl overflow-hidden"
+    : "ror-composer mx-auto max-w-3xl overflow-hidden"
+
   return (
-    <div className="border-t border-[color:var(--line)] bg-[color:var(--paper)] p-3 md:p-4">
-      <PromptInput
-        className="mx-auto max-w-3xl overflow-hidden rounded-2xl border-[color:var(--line)] bg-[color:var(--wash)]"
-        accept={RECORD_FILE_ACCEPT}
-        multiple
-        globalDrop
-        maxFiles={RECORD_MAX_FILES}
-        maxFileSize={RECORD_MAX_FILE_SIZE}
-        onError={handleError}
-        onSubmit={handleSubmit}
-      >
-        <PromptInputHeader>
-          <ComposerAttachments />
-        </PromptInputHeader>
-        <PromptInputBody>
-          <PromptInputTextarea placeholder="Village, taluka, survey / subdiv… or attach a paid copy" />
-        </PromptInputBody>
-        <PromptInputFooter>
-          <PromptInputTools>
-            <PromptInputActionMenu>
-              <PromptInputActionMenuTrigger />
-              <PromptInputActionMenuContent>
-                <PromptInputActionAddAttachments label="Attach record pages or PDF" />
-                <PromptInputActionAddScreenshot label="Capture a page photo" />
-              </PromptInputActionMenuContent>
-            </PromptInputActionMenu>
-          </PromptInputTools>
-          <PromptInputSubmit status={status} onStop={onStop} />
-        </PromptInputFooter>
-      </PromptInput>
+    <div className="mx-auto w-full max-w-3xl">
+      <div className="relative">
+        <PromptInput
+          className={composerClass}
+          accept={RECORD_FILE_ACCEPT}
+          multiple
+          globalDrop
+          maxFiles={RECORD_MAX_FILES}
+          maxFileSize={RECORD_MAX_FILE_SIZE}
+          onError={handleError}
+          onSubmit={handleSubmit}
+        >
+          <PromptInputHeader>
+            <ComposerAttachments />
+          </PromptInputHeader>
+          <PromptInputBody>
+            <PromptInputTextarea placeholder="Village, taluka, survey / subdiv… or attach a paid copy" />
+          </PromptInputBody>
+          <PromptInputFooter>
+            <PromptInputTools>
+              <PromptInputActionMenu>
+                <PromptInputActionMenuTrigger />
+                <PromptInputActionMenuContent>
+                  <PromptInputActionAddAttachments label="Attach record pages or PDF" />
+                  <PromptInputActionAddScreenshot label="Capture a page photo" />
+                </PromptInputActionMenuContent>
+              </PromptInputActionMenu>
+            </PromptInputTools>
+            <PromptInputSubmit status={status} onStop={onStop} />
+          </PromptInputFooter>
+        </PromptInput>
+      </div>
+      <p className="mt-2 px-1 text-center text-xs text-[color:var(--muted)]">
+        Drop a paid copy or ask for a village
+      </p>
       {error ? (
-        <p className="mx-auto mt-2 max-w-3xl text-sm text-red-800" role="alert">
+        <p className="mt-1 px-1 text-center text-sm text-red-800" role="alert">
           {error}
         </p>
       ) : null}

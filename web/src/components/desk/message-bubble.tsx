@@ -8,6 +8,7 @@ import { filePartsOf } from "@/lib/desk-files"
 import { DeskToolOutputSchema, type RecordPage } from "@/lib/record-pages"
 import { MessageAttachments } from "./message-attachments"
 import { RecordPages } from "./record-pages"
+import { ThreadStatus } from "./thread-status"
 
 const toolLabel = (name: string): string => {
   if (name.includes("land_record")) {
@@ -29,6 +30,14 @@ const toolLabel = (name: string): string => {
   return "Land records"
 }
 
+const toolWaitOf = (name: string): string => {
+  if (name.includes("geography") || name.includes("dropdown")) {
+    return "a few seconds"
+  }
+
+  return "20–40s"
+}
+
 const toolNameOf = (part: { type: string; toolName?: string }): string => {
   if (part.toolName) {
     return part.toolName
@@ -43,20 +52,36 @@ const toolNameOf = (part: { type: string; toolName?: string }): string => {
 
 function UserBubble({ message }: { message: UIMessage }) {
   const files = filePartsOf(message)
+  const texts: Array<{ key: string; text: string }> = []
+  let textN = 0
+
+  for (const part of message.parts) {
+    if (part.type !== "text") {
+      continue
+    }
+
+    if (part.text.trim().length === 0) {
+      continue
+    }
+
+    texts.push({
+      key: `${message.id}:text:${String(textN)}`,
+      text: part.text,
+    })
+    textN += 1
+  }
 
   return (
-    <div className="ml-auto flex max-w-[min(42rem,92%)] flex-col items-end gap-2">
+    <div className="ml-auto flex w-fit max-w-[min(22rem,88%)] flex-col items-end gap-2">
       <MessageAttachments files={files} messageId={message.id} />
-      {message.parts.map((part, index) =>
-        part.type === "text" && part.text.trim().length > 0 ? (
-          <div
-            key={`${message.id}:text:${String(index)}`}
-            className="rounded-2xl bg-[color:var(--laterite)] px-4 py-3 text-sm text-[color:var(--paper)]"
-          >
-            <p>{part.text}</p>
-          </div>
-        ) : null
-      )}
+      {texts.map((item) => (
+        <div
+          key={item.key}
+          className="rounded-[1.15rem] bg-[color:var(--laterite)] px-3 py-1.5 text-[13px] leading-5 text-[color:var(--paper)]"
+        >
+          <p>{item.text}</p>
+        </div>
+      ))}
     </div>
   )
 }
@@ -65,7 +90,8 @@ export function MessageBubble({ message }: { message: UIMessage }) {
   const { spec, text, hasSpec } = useJsonRenderMessage(message.parts)
   const pages: Array<RecordPage> = []
   let mapUrl: string | null = null
-  const statuses: Array<string> = []
+  let lookup: { label: string; wait: string } | null = null
+  let failure: string | null = null
 
   for (const part of message.parts) {
     if (!isToolUIPart(part)) {
@@ -76,7 +102,9 @@ export function MessageBubble({ message }: { message: UIMessage }) {
     const label = toolLabel(name)
 
     if (part.state === "input-streaming" || part.state === "input-available") {
-      statuses.push(`Looking up ${label}…`)
+      if (lookup === null) {
+        lookup = { label, wait: toolWaitOf(name) }
+      }
     }
 
     if (part.state === "output-available") {
@@ -94,7 +122,7 @@ export function MessageBubble({ message }: { message: UIMessage }) {
     }
 
     if (part.state === "output-error") {
-      statuses.push(`${label} failed`)
+      failure = `${label} failed`
     }
   }
 
@@ -103,19 +131,20 @@ export function MessageBubble({ message }: { message: UIMessage }) {
   }
 
   return (
-    <div className="max-w-[min(52rem,100%)] space-y-3">
-      {statuses.length > 0 ? (
-        <p className="text-xs uppercase tracking-[0.14em] text-[color:var(--muted)]">
-          {statuses.join(" · ")}
+    <article className="w-full max-w-[38rem] space-y-5">
+      {lookup ? <ThreadStatus label={lookup.label} wait={lookup.wait} /> : null}
+      {failure ? (
+        <p className="text-sm text-red-800" role="alert">
+          {failure}
         </p>
       ) : null}
       {text ? (
-        <div className="whitespace-pre-wrap font-serif text-[17px] leading-7 text-[color:var(--ink)]">
+        <div className="whitespace-pre-wrap font-serif text-[1.125rem] leading-8 text-[color:var(--ink)]">
           {text}
         </div>
       ) : null}
       <RecordPages pages={pages} mapUrl={mapUrl} />
       {hasSpec && spec ? <Renderer spec={spec} registry={registry} /> : null}
-    </div>
+    </article>
   )
 }

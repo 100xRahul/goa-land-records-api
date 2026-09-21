@@ -1,0 +1,129 @@
+.ror-composer {
+  isolation: isolate;
+  border: 1px solid color-mix(in oklch, var(--line) 62%, var(--paper));
+  border-radius: 1.75rem;
+  background: color-mix(in oklch, var(--paper) 80%, transparent);
+  box-shadow: var(--shadow-float);
+  -webkit-backdrop-filter: blur(24px) saturate(1.25);
+  backdrop-filter: blur(24px) saturate(1.25);
+}
+
+.ror-composer [data-slot="input-group"] {
+  height: auto;
+  min-height: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 1.75rem;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+.ror-composer [data-slot="input-group"]:focus-within {
+  border: 0;
+  box-shadow: none;
+  outline: none;
+}
+
+.ror-composer textarea,
+.ror-composer [data-slot="input-group-control"] {
+  min-height: 4.5rem;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  resize: none;
+  color: var(--ink);
+}
+
+.ror-composer textarea::placeholder,
+.ror-composer [data-slot="input-group-control"]::placeholder {
+  color: var(--muted);
+}
+
+.ror-composer textarea:focus,
+.ror-composer textarea:focus-visible,
+.ror-composer [data-slot="input-group-control"]:focus,
+.ror-composer [data-slot="input-group-control"]:focus-visible {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+.ror-composer [data-slot="button"][data-variant="ghost"] {
+  border-radius: 9999px;
+  color: var(--muted);
+  box-shadow: none;
+}
+
+.ror-composer [data-slot="button"][data-variant="ghost"]:hover {
+  background: color-mix(in oklch, var(--line) 42%, transparent);
+  color: var(--ink);
+}
+
+.ror-composer [data-slot="button"][type="submit"],
+.ror-composer [data-slot="button"][aria-label="Stop"] {
+  width: 2.25rem;
+  height: 2.25rem;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--laterite);
+  color: var(--paper);
+  box-shadow: none;
+}
+
+.ror-composer [data-slot="button"][type="submit"]:hover,
+.ror-composer [data-slot="button"][aria-label="Stop"]:hover {
+  background: color-mix(in oklch, var(--laterite) 88%, var(--ink));
+}
+
+.ror-composer [data-slot="button"][type="submit"]:focus-visible,
+.ror-composer [data-slot="button"][aria-label="Stop"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--laterite) 28%, transparent);
+}
+
+.ror-composer-wait [data-slot="input-group"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklch, var(--laterite) 28%, transparent) 18%,
+    var(--laterite) 50%,
+    color-mix(in oklch, var(--laterite) 28%, transparent) 82%,
+    transparent 100%
+  );
+  background-size: 46% 100%;
+  background-repeat: no-repeat;
+  animation: ror-composer-breathe 2.2s ease-in-out infinite;
+}
+
+@keyframes ror-composer-breathe {
+  0%,
+  100% {
+    background-position: -18% 0;
+    opacity: 0.42;
+  }
+
+  50% {
+    background-position: 118% 0;
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ror-composer-wait [data-slot="input-group"]::before {
+    background-position: 50% 0;
+    opacity: 0.85;
+    animation-play-state: paused;
+  }
+}
