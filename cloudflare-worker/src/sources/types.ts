@@ -1,5 +1,15 @@
 import type { FormFields } from "../form"
-import { PDF_MIME, type ImageMime, type VisualDocument, type VisualMime } from "../media"
+import {
+  PDF_MIME,
+  type ImageMime,
+  type VisualDocument,
+  type VisualMime,
+} from "../media"
+
+export type LabeledVisualDocument = {
+  readonly label: string
+  readonly document: VisualDocument
+}
 
 export type JsonSchemaProperty = {
   readonly type: "string"
@@ -24,6 +34,7 @@ export type FetchResult = {
   readonly recordText?: string
   readonly mapUrl?: string
   readonly mapDocument?: VisualDocument
+  readonly departmentPlans?: ReadonlyArray<LabeledVisualDocument>
   readonly extras?: FormFields
 }
 

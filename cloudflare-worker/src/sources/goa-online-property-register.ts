@@ -4,13 +4,21 @@ import { buildPostBody } from "../aspnet"
 import { CaptchaError, SiteError } from "../errors"
 import { type FormFields } from "../form"
 import { fetchBytes } from "../http"
-import { extractVisualBytes } from "../media"
+import {
+  extractVisualBytes,
+  fromBase64,
+  isImageMime,
+  sniffImageMime,
+  type VisualBytes,
+} from "../media"
 import { toPngDocument, toPngDocumentsWithText } from "../render-document"
 import {
   buildMapUrl,
   extractGoaOnlineError,
   extractHiddenInputValue,
   extractPanelInnerHtml,
+  extractPanelPlanImages,
+  type PanelPlanImage,
   searchSucceeded,
   stripHtmlToText,
 } from "./goa-online-parse"
@@ -26,7 +34,7 @@ import {
   type GoaOnlineSessionState,
   solveGoaOnlineCaptcha,
 } from "./goa-online-session"
-import type { FetchResult } from "./types"
+import type { FetchResult, LabeledVisualDocument } from "./types"
 
 export { GOA_ONLINE_FORM_URL, GOA_ONLINE_REV31_URL } from "./goa-online-session"
 
@@ -80,6 +88,73 @@ const submitValuesOf = (
 
   return submitValues
 }
+
+const visualFromImageSrc = (src: string): VisualBytes | undefined => {
+  const dataMatch = src.match(/^data:([^;]+);base64,(.+)$/i)
+
+  if (dataMatch) {
+    const bytes = fromBase64(dataMatch[2])
+    const declared = dataMatch[1].toLowerCase()
+
+    const copy = new Uint8Array(bytes.byteLength)
+    copy.set(bytes)
+    const buffer = copy.buffer
+
+    if (isImageMime(declared)) {
+      return { bytes: buffer, mimeType: declared }
+    }
+
+    const sniffed = sniffImageMime(bytes)
+
+    if (sniffed) {
+      return { bytes: buffer, mimeType: sniffed }
+    }
+  }
+
+  return undefined
+}
+
+const fetchPanelPlanImage = Effect.fn("goaOnlineFetchPanelPlanImage")(function* (
+  plan: PanelPlanImage,
+  slug: string
+) {
+  const embedded = visualFromImageSrc(plan.src)
+
+  if (embedded) {
+    const document = yield* toPngDocument(
+      embedded,
+      `goa-property-register-${slug}-${plan.stem}`
+    )
+
+    return {
+      label: plan.label,
+      document,
+    } satisfies LabeledVisualDocument
+  }
+
+  const result = yield* fetchBytes({
+    method: "GET",
+    url: plan.src,
+    cookie: "",
+    headers: {},
+  })
+
+  const visual = extractVisualBytes(result.bytes)
+
+  if (!visual) {
+    return undefined
+  }
+
+  const document = yield* toPngDocument(
+    visual,
+    `goa-property-register-${slug}-${plan.stem}`
+  )
+
+  return {
+    label: plan.label,
+    document,
+  } satisfies LabeledVisualDocument
+})
 
 const fetchPlotMapImage = Effect.fn("goaOnlineFetchPlotMapImage")(function* (
   mapUrl: string,
@@ -205,6 +280,7 @@ export const fetchGoaOnlinePropertyRegister = Effect.fn(
     .slice(0, 80)
 
   const mapUrl = buildMapUrl(villRorId, surveyNo, subdivNo)
+  const panelPlans = extractPanelPlanImages(panelHtml)
 
   const previewTask = encRequestId
     ? fetchGoaOnlinePreviewPdf(state.cookie, encRequestId).pipe(
@@ -224,11 +300,20 @@ export const fetchGoaOnlinePropertyRegister = Effect.fn(
       )
     : Effect.succeed(undefined)
 
-  // The register preview and the GIS plot map share no inputs — running them
-  // back to back doubled the tail of this tool for no reason.
-  const [rendered, mapDocument] = yield* Effect.all([previewTask, mapTask], {
-    concurrency: 2,
-  })
+  const departmentPlanTasks = panelPlans.map((plan) =>
+    fetchPanelPlanImage(plan, slug).pipe(
+      Effect.catch(() => Effect.succeed(undefined))
+    )
+  )
+
+  const [rendered, mapDocument, ...departmentPlanResults] = yield* Effect.all(
+    [previewTask, mapTask, ...departmentPlanTasks],
+    { concurrency: "unbounded" }
+  )
+
+  const departmentPlans = departmentPlanResults.filter(
+    (plan): plan is LabeledVisualDocument => plan !== undefined
+  )
 
   const extras: FormFields = {
     encRequestId,
@@ -248,6 +333,7 @@ export const fetchGoaOnlinePropertyRegister = Effect.fn(
     recordText: rendered?.recordText,
     mapUrl,
     mapDocument,
+    departmentPlans: departmentPlans.length ? departmentPlans : undefined,
     extras,
   } satisfies FetchResult
 })

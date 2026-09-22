@@ -113,3 +113,62 @@ export function buildMapUrl(
 
   return `https://onemapgoagis.goa.gov.in/pdf/landreg/${villRorId}/${surveyNo}/${subdiv}`;
 }
+
+export type PanelPlanImage = {
+  readonly id: string;
+  readonly label: string;
+  readonly stem: string;
+  readonly src: string;
+};
+
+/** Department plan images embedded in the post-search results panel. */
+export const PANEL_PLAN_IMAGES: ReadonlyArray<{
+  readonly id: string;
+  readonly label: string;
+  readonly stem: string;
+}> = [
+  {
+    id: "Main_imgTcpPlan",
+    label: "Town and Country Planning Department",
+    stem: "tcp-plan",
+  },
+  {
+    id: "Main_imgSurveyPlan",
+    label: "Survey plan",
+    stem: "survey-plan",
+  },
+  {
+    id: "Main_imgDslrPlan",
+    label: "Record of Rights plan",
+    stem: "dslr-plan",
+  },
+];
+
+export function extractElementSrc(html: string, elementId: string): string {
+  const patterns = [
+    new RegExp(`id="${elementId}"[^>]*\\bsrc="([^"]*)"`, "i"),
+    new RegExp(`id="${elementId}"[^>]*\\bsrc='([^']*)'`, "i"),
+  ];
+
+  for (const pattern of patterns) {
+    const match = html.match(pattern);
+
+    if (match?.[1]) return match[1];
+  }
+
+  return "";
+}
+
+export function extractPanelPlanImages(panelHtml: string): PanelPlanImage[] {
+  const images: PanelPlanImage[] = [];
+
+  for (const plan of PANEL_PLAN_IMAGES) {
+    const src = extractElementSrc(panelHtml, plan.id).trim();
+
+    if (!src || src === "about:blank") continue;
+
+    images.push({ ...plan, src });
+  }
+
+  return images;
+}

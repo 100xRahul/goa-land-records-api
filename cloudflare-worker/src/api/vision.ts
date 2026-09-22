@@ -53,6 +53,7 @@ const instructionText = (
   truncated: boolean,
   hasMapImage: boolean,
   hasMapLink: boolean,
+  departmentPlanLabels: ReadonlyArray<string>,
   hasHtml: boolean,
   includeHtml: boolean,
   htmlPreview: string | undefined,
@@ -83,6 +84,13 @@ const instructionText = (
     lines.push("No register image was returned. Use the HTML preview text below.")
   } else {
     lines.push("No visual record or HTML preview was returned.")
+  }
+
+  if (departmentPlanLabels.length > 0) {
+    lines.push(
+      `Department plan images are attached (${departmentPlanLabels.join(", ")}).`,
+      "Read the Town and Country Planning image for zoning/planning overlays on the parcel."
+    )
   }
 
   if (hasMapImage) {
@@ -137,6 +145,10 @@ export const toToolResult = (
     readonly recordText?: string
     readonly mapUrl?: string
     readonly mapDocument?: VisualDocument
+    readonly departmentPlans?: ReadonlyArray<{
+      readonly label: string
+      readonly document: VisualDocument
+    }>
     readonly extras?: FormFields
   }
 ): ToolCallResult => {
@@ -153,13 +165,26 @@ export const toToolResult = (
 
   const recordImage = recordImages[0]
   const mapImage = asImage(result.mapDocument)
+
+  const departmentPlanImages = (result.departmentPlans ?? [])
+    .map((plan) => asImage(plan.document))
+    .filter((image): image is VisualDocument => image !== undefined)
+
+  const departmentPlanLabels = (result.departmentPlans ?? []).map(
+    (plan) => plan.label
+  )
+
   const hasHtml = Boolean(result.htmlPreview)
   const hasMapLink = Boolean(result.mapUrl)
   const recordPages = recordImages.length
   const totalPages = result.pageCount ?? recordPages
   const truncated = Boolean(result.truncatedPages)
 
-  const includeHtml = hasHtml && recordPages === 0 && !mapImage
+  const includeHtml =
+    hasHtml &&
+    recordPages === 0 &&
+    departmentPlanImages.length === 0 &&
+    !mapImage
 
   const llmContext = instructionText(
     source,
@@ -168,6 +193,7 @@ export const toToolResult = (
     truncated,
     Boolean(mapImage),
     hasMapLink,
+    departmentPlanLabels,
     hasHtml,
     includeHtml,
     result.htmlPreview,
@@ -182,6 +208,12 @@ export const toToolResult = (
   ]
 
   for (const image of recordImages) {
+    if (isImageMime(image.mimeType)) {
+      content.push(imageBlock(image.mimeType, image.data))
+    }
+  }
+
+  for (const image of departmentPlanImages) {
     if (isImageMime(image.mimeType)) {
       content.push(imageBlock(image.mimeType, image.data))
     }

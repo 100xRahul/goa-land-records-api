@@ -36,6 +36,7 @@ export const GOA_ONLINE_FIELDS = {
   wardNo: "ctl00$Main$txtWardNo",
   houseNo: "ctl00$Main$txtHouseNo",
   searchBtn: "ctl00$Main$btnSave",
+  previewBtn: "ctl00$Main$btnPreview",
   encRequestId: "ctl00$Main$hdnEncRequestId",
   villRorId: "ctl00$Main$hdnVillRorId",
   hdnSurvey: "ctl00$Main$hdnSurveyNo",
